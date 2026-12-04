@@ -72,10 +72,10 @@ jobs:
             adb logcat -c
             adb shell am start -n com.ali.bath/.MainActivity
             sleep 15
-            adb shell screencap -p /sdcard/home.png; adb pull /sdcard/home.png home.png
-            adb shell am start -a android.intent.action.VIEW -d "magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel" com.ali.bath
+            adb shell screencap -p /sdcard/home.png || true; adb pull /sdcard/home.png home.png || true
+            adb shell "am start -a android.intent.action.VIEW -p com.ali.bath -d 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10'" || true
             sleep 45
-            adb shell screencap -p /sdcard/magnet.png; adb pull /sdcard/magnet.png magnet.png
+            adb shell screencap -p /sdcard/magnet.png || true; adb pull /sdcard/magnet.png magnet.png || true
             adb logcat -d > logcat.txt
             adb shell pidof com.ali.bath > pid.txt || true
 
