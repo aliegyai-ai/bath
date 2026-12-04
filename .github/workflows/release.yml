@@ -1,5 +1,6 @@
 name: Build بث
 
+# Build → open the app on an emulator → publish to Releases (Obtainium) only if it didn't crash.
 on:
   push:
     branches: [main]
@@ -15,7 +16,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
@@ -34,11 +35,77 @@ jobs:
           ./gradlew :app:assembleRelease --no-configuration-cache \
             -DversionCodeOverride=${BUILD_NUMBER} \
             -DversionNameOverride=1.${BUILD_NUMBER}
-
-      - name: Prepare APK
-        run: |
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/bath-1.${BUILD_NUMBER}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: dist/*.apk
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: dist
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Open the app on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          script: |
+            adb install -r dist/*.apk
+            adb logcat -c
+            adb shell am start -n com.ali.bath/.MainActivity
+            sleep 15
+            adb shell screencap -p /sdcard/home.png; adb pull /sdcard/home.png home.png
+            adb shell am start -a android.intent.action.VIEW -d "magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel" com.ali.bath
+            sleep 45
+            adb shell screencap -p /sdcard/magnet.png; adb pull /sdcard/magnet.png magnet.png
+            adb logcat -d > logcat.txt
+            adb shell pidof com.ali.bath > pid.txt || true
+
+      - name: Check for crashes
+        run: |
+          if grep -q -E "FATAL EXCEPTION|Fatal signal" logcat.txt || [ ! -s pid.txt ]; then
+            echo "::error::The app crashed on the emulator"
+            grep -n -A40 -E "FATAL EXCEPTION|Fatal signal" logcat.txt | head -80 || true
+            exit 1
+          fi
+          echo "App opened and stayed alive."
+
+      - name: Save test results to debug-logs branch
+        if: always()
+        run: |
+          mkdir -p out && cp logcat.txt *.png out/ 2>/dev/null || true
+          cd out
+          git init -q -b debug-logs
+          git config user.name "ci" && git config user.email "ci@users.noreply.github.com"
+          git add -A && git commit -qm "test run ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" debug-logs
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: dist
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
