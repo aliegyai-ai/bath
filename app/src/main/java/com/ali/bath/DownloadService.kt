@@ -33,6 +33,8 @@ class DownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        TorrentEngine.init(applicationContext)
+        Downloads.init(applicationContext)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "تحميل الفيديوهات", NotificationManager.IMPORTANCE_LOW))
         ServiceCompat.startForeground(
@@ -47,47 +49,58 @@ class DownloadService : Service() {
     private suspend fun loop() {
         val nm = getSystemService(NotificationManager::class.java)
         while (scope.isActive) {
-            val jobs = TorrentEngine.background.value
-            if (jobs.isEmpty()) break
-            var lines = mutableListOf<String>()
-            var totalProgress = 0
-            for (job in jobs) {
+            val lines = mutableListOf<String>()
+            var sum = 0
+            var count = 0
+            for (job in TorrentEngine.background.value) {
                 if (job.stream.isComplete()) {
                     val saved = TorrentEngine.moveToLibrary(job.stream)
-                    nm.notify(
-                        job.title.hashCode(),
-                        NotificationCompat.Builder(this, CHANNEL)
-                            .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                            .setContentTitle(if (saved != null) "اتحفظ في مكتبتي ✅" else "معرفتش أحفظ الفيديو")
-                            .setContentText(job.title)
-                            .setContentIntent(openApp())
-                            .setAutoCancel(true)
-                            .build(),
-                    )
+                    done(nm, if (saved != null) "اتحفظ في مكتبتي" else "معرفتش أحفظ الفيديو", job.title, library = true)
                     continue
                 }
                 val p = ((job.stream.status()?.progress() ?: 0f) * 100).toInt()
-                totalProgress += p
+                sum += p; count++
                 lines += "$p٪ • ${job.title}"
             }
-            val remaining = TorrentEngine.background.value
-            if (remaining.isEmpty()) break
-            nm.notify(NOTIF_ID, notification(lines.joinToString("\n"), totalProgress / remaining.size))
+            Downloads.tick().forEach { name -> done(nm, "خلص التحميل — في فولدر Download/بث", name, library = false) }
+            for (t in Downloads.tasks.value) {
+                if (t.done || t.paused) continue
+                val (d, tot) = Downloads.progress(t)
+                val p = (d * 100 / tot.coerceAtLeast(1)).toInt()
+                sum += p; count++
+                lines += "$p٪ • ${t.name}"
+            }
+            if (count == 0) break
+            nm.notify(NOTIF_ID, notification(lines.joinToString("\n"), sum / count))
             delay(2000)
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    private fun openApp(): PendingIntent = PendingIntent.getActivity(
-        this, 0, Intent(this, MainActivity::class.java).putExtra(EXTRA_OPEN_LIBRARY, true),
+    private fun done(nm: NotificationManager, title: String, text: String, library: Boolean) {
+        nm.notify(
+            text.hashCode(),
+            NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(openApp(library))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    private fun openApp(library: Boolean = false): PendingIntent = PendingIntent.getActivity(
+        this, if (library) 1 else 2,
+        Intent(this, MainActivity::class.java).putExtra(if (library) EXTRA_OPEN_LIBRARY else EXTRA_OPEN_DOWNLOADS, true),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
     private fun notification(text: String, progress: Int): Notification =
         NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("بث — بيكمّل التحميل وهيحفظه")
+            .setContentTitle("بث — بيحمّل")
             .setContentText(text.lineSequence().firstOrNull() ?: "")
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setProgress(100, progress, false)
@@ -105,6 +118,7 @@ class DownloadService : Service() {
         private const val CHANNEL = "downloads"
         private const val NOTIF_ID = 42
         const val EXTRA_OPEN_LIBRARY = "open_library"
+        const val EXTRA_OPEN_DOWNLOADS = "open_downloads"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java))

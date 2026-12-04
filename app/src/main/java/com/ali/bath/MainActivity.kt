@@ -60,9 +60,11 @@ import java.util.Locale
 sealed interface Input {
     data class Magnet(val uri: String) : Input
     data class TorrentFile(val uri: Uri) : Input
+    /** A video file opened from another app. */
+    data class Video(val uri: Uri, val type: String?) : Input
 }
 
-enum class Tab { Home, Library, Settings }
+enum class Tab { Home, Downloads, Library, Settings }
 
 sealed interface Screen {
     data class Main(val tab: Tab) : Screen
@@ -75,21 +77,26 @@ sealed interface Screen {
         val startPositionMs: Long = 0,
     ) : Screen
     data class Failed(val message: String) : Screen
+    data class DlPick(val info: TorrentInfo, val bytes: ByteArray) : Screen
+    data class Images(val uris: List<Uri>, val start: Int) : Screen
 }
 
 class MainActivity : ComponentActivity() {
 
     private val incoming = MutableStateFlow<Input?>(null)
     private val openLibrary = MutableStateFlow(false)
+    private val openDownloads = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TorrentEngine.init(applicationContext)
         Settings.init(applicationContext)
+        Downloads.init(applicationContext)
+        if (Downloads.hasActive()) DownloadService.start(applicationContext)
         handleIntent(intent)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                BathTheme { App(incoming, openLibrary, ::resetWindow) }
+                BathTheme { App(incoming, openLibrary, openDownloads, ::resetWindow) }
             }
         }
     }
@@ -105,11 +112,19 @@ class MainActivity : ComponentActivity() {
             openLibrary.value = true
             return
         }
+        if (intent.getBooleanExtra(DownloadService.EXTRA_OPEN_DOWNLOADS, false)) {
+            openDownloads.value = true
+            return
+        }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val data = intent.data ?: return
-                incoming.value = if (data.scheme == "magnet") Input.Magnet(data.toString())
-                else Input.TorrentFile(data)
+                val type = intent.type ?: runCatching { contentResolver.getType(data) }.getOrNull()
+                incoming.value = when {
+                    data.scheme == "magnet" -> Input.Magnet(data.toString())
+                    type?.startsWith("video/") == true -> Input.Video(data, type)
+                    else -> Input.TorrentFile(data)
+                }
             }
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
@@ -140,7 +155,7 @@ private fun versionLabel(f: TorrentFileEntry, all: List<TorrentFileEntry>): Stri
 }
 
 @Composable
-fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolean>, resetWindow: () -> Unit) {
+fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolean>, openDownloads: MutableStateFlow<Boolean>, resetWindow: () -> Unit) {
     var screen by remember { mutableStateOf<Screen>(Screen.Main(Tab.Home)) }
     var askClose by remember { mutableStateOf<ActiveStream?>(null) }
     var lastTab by remember { mutableStateOf(Tab.Home) }
@@ -148,6 +163,8 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
     val context = LocalContext.current
     val pending by incoming.collectAsState()
     val wantLibrary by openLibrary.collectAsState()
+    val wantDownloads by openDownloads.collectAsState()
+    var showNewDl by remember { mutableStateOf(false) }
     val infoCache = remember { mutableMapOf<Input, TorrentInfo>() }
 
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -162,9 +179,57 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
                     is Input.Magnet -> TorrentEngine.fetchMagnet(input.uri)
                     is Input.TorrentFile -> context.contentResolver.openInputStream(input.uri)
                         ?.use { TorrentEngine.parseTorrent(it.readBytes()) }
+                    is Input.Video -> null
                 }
             }.getOrNull()
         }?.also { infoCache[input] = it }
+    }
+
+    fun externalVideo(uri: Uri): Screen {
+        var name = "video"
+        var size = 0L
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) { name = c.getString(0) ?: name; size = c.getLong(1) } }
+        }
+        if (uri.scheme == "file") uri.path?.let { java.io.File(it) }?.let { name = it.name; size = it.length() }
+        val subs = java.io.File(context.getExternalFilesDir(null) ?: context.filesDir, "ext-subs/" + (name + size).hashCode())
+        return Screen.Playing(PlaySource.External(uri, name, size, subs), listOf(Version("الأصلية", Input.Magnet(""), null)), 0)
+    }
+
+    /** New general download: fetch the torrent, then let the user pick files. */
+    fun newDownload(input: Input) {
+        showNewDl = false
+        if (Settings.wifiOnly(context) && Settings.isMetered(context)) {
+            screen = Screen.Failed("انت على بيانات الموبايل، والتحميل مسموح على الواي فاي بس.\nتقدر تغيّر ده من الإعدادات.")
+            return
+        }
+        scope.launch {
+            screen = Screen.Loading(if (input is Input.Magnet) "بيجيب بيانات التورنت…" else "بيقرأ ملف التورنت…")
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    when (input) {
+                        is Input.Magnet -> TorrentEngine.fetchMagnetBytes(input.uri)
+                        is Input.TorrentFile -> context.contentResolver.openInputStream(input.uri)?.use { it.readBytes() }
+                        is Input.Video -> null
+                    }
+                }.getOrNull()
+            }
+            val info = bytes?.let { runCatching { TorrentEngine.parseTorrent(it) }.getOrNull() }
+            screen = if (bytes == null || info == null)
+                Screen.Failed("معرفتش أجيب بيانات التورنت. اتأكد من الرابط أو إن فيه ناس بتشاركه وجرّب تاني.")
+            else Screen.DlPick(info, bytes)
+        }
+    }
+
+    fun playDownloadVideo(t: DlTask, f: DlFile) {
+        val uri = f.uri?.let { Uri.parse(it) }
+        screen = when {
+            t.done && uri != null -> externalVideo(uri)
+            else -> TorrentEngine.streamFromDownload(t, f)?.let {
+                Screen.Playing(PlaySource.Torrent(it), listOf(Version("الأصلية", Input.Magnet(""), null)), 0)
+            } ?: run { toast("التحميل ده متوقف — كمّله الأول"); screen }
+        }
     }
 
     fun play(info: TorrentInfo, fileIndex: Int, versions: List<Version>, current: Int, pos: Long): Screen =
@@ -176,6 +241,7 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
         files.map { Version(versionLabel(it, files), input, it.index) }
 
     fun open(input: Input) {
+        if (input is Input.Video) { screen = externalVideo(input.uri); return }
         if (Settings.wifiOnly(context) && Settings.isMetered(context)) {
             screen = Screen.Failed("انت على بيانات الموبايل، والتحميل مسموح على الواي فاي بس.\nتقدر تغيّر ده من الإعدادات.")
             return
@@ -253,7 +319,9 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
     fun closePlayer(p: Screen.Playing) {
         val src = p.source
         if (src is PlaySource.Local) { goMain(Tab.Library); return }
+        if (src is PlaySource.External) { goMain(); return }
         val stream = (src as PlaySource.Torrent).stream
+        if (Downloads.isDownloadHandle(stream.handle)) { goMain(Tab.Downloads); return }
         if (stream.isComplete()) {
             resetWindow()
             screen = Screen.Loading("بيحفظ الفيديو في مكتبتي…")
@@ -270,6 +338,12 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
             incoming.value = null
             goMain()
             open(it)
+        }
+    }
+    LaunchedEffect(wantDownloads) {
+        if (wantDownloads) {
+            openDownloads.value = false
+            goMain(Tab.Downloads)
         }
     }
     LaunchedEffect(wantLibrary) {
@@ -295,6 +369,11 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
                         )
                         Tab.Settings -> SettingsScreen()
+                        Tab.Downloads -> DownloadsScreen(
+                            onNew = { showNewDl = true },
+                            onPlayVideo = ::playDownloadVideo,
+                            onImages = { uris, i -> screen = Screen.Images(uris, i) },
+                        )
                     }
                 }
             }
@@ -334,8 +413,27 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
                 BackHandler { goMain() }
                 FailedScreen(s.message) { goMain() }
             }
+            is Screen.DlPick -> {
+                BackHandler { goMain(Tab.Downloads) }
+                DlPickScreen(s.info, onBack = { goMain(Tab.Downloads) }) { sel ->
+                    runCatching { Downloads.add(s.bytes, sel) }
+                        .onSuccess {
+                            if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            DownloadService.start(context)
+                            toast("بدأ التحميل — هيتحفظ في Download/بث")
+                        }
+                        .onFailure { toast("معرفتش أبدأ التحميل: ${it.message}") }
+                    screen = Screen.Main(Tab.Downloads)
+                }
+            }
+            is Screen.Images -> {
+                BackHandler { screen = Screen.Main(Tab.Downloads) }
+                ImageViewer(s.uris, s.start) { screen = Screen.Main(Tab.Downloads) }
+            }
         }
     }
+
+    if (showNewDl) NewDownloadDialog(onDismiss = { showNewDl = false }, onSubmit = ::newDownload)
 
     askClose?.let { stream ->
         val pct = ((stream.status()?.progress() ?: 0f) * 100).toInt()
@@ -371,6 +469,7 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
 fun MainScaffold(tab: Tab, onTab: (Tab) -> Unit, content: @Composable () -> Unit) {
     val items = listOf(
         Triple(Tab.Home, Icons.Rounded.Home, "الرئيسية"),
+        Triple(Tab.Downloads, Icons.Rounded.Download, "التحميلات"),
         Triple(Tab.Library, Icons.Rounded.VideoLibrary, "مكتبتي"),
         Triple(Tab.Settings, Icons.Rounded.Settings, "الإعدادات"),
     )

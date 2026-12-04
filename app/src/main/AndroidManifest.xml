@@ -43,6 +43,14 @@
                 <data android:scheme="file" />
                 <data android:mimeType="application/x-bittorrent" />
             </intent-filter>
+            <!-- open any video file with بث -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
             <!-- shared text containing a magnet link -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

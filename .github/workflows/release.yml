@@ -85,6 +85,11 @@ jobs:
             adb shell input keyevent KEYCODE_BACK || true
             sleep 4
             adb shell screencap -p /sdcard/close.png || true; adb pull /sdcard/close.png close.png || true
+            adb shell am start -n com.ali.bath/.MainActivity || true
+            sleep 3
+            adb shell input tap 200 605 || true
+            sleep 3
+            adb shell screencap -p /sdcard/downloads.png || true; adb pull /sdcard/downloads.png downloads.png || true
             adb shell wm size 2560x1600 || true
             adb shell wm density 320 || true
             sleep 3

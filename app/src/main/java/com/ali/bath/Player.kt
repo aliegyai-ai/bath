@@ -82,17 +82,36 @@ import java.util.Locale
 
 /** What the player plays: a torrent that's still downloading, or a saved library video. */
 sealed interface PlaySource {
-    val video: File
+    val uri: Uri
+    val fileName: String
+    val sizeBytes: Long
     val title: String
+    val subsDir: File
 
     data class Torrent(val stream: ActiveStream) : PlaySource {
-        override val video get() = stream.file
+        override val uri: Uri get() = Uri.fromFile(stream.file)
+        override val fileName get() = stream.file.name
+        override val sizeBytes get() = stream.fileSize
         override val title get() = stream.title
+        override val subsDir get() = File(stream.dir, "subs")
     }
 
     data class Local(val item: LibraryItem) : PlaySource {
-        override val video get() = item.video
+        override val uri: Uri get() = Uri.fromFile(item.video)
+        override val fileName get() = item.video.name
+        override val sizeBytes get() = item.video.length()
         override val title get() = item.title
+        override val subsDir get() = File(item.folder, "subs")
+    }
+
+    /** A finished download or any video opened from another app. */
+    data class External(
+        override val uri: Uri,
+        override val fileName: String,
+        override val sizeBytes: Long,
+        override val subsDir: File,
+    ) : PlaySource {
+        override val title get() = fileName.substringBeforeLast('.')
     }
 }
 
@@ -145,7 +164,7 @@ fun PlayerScreen(
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val stream = (source as? PlaySource.Torrent)?.stream
-    val key = videoKey(source.video.name, (stream?.fileSize ?: source.video.length()))
+    val key = videoKey(source.fileName, source.sizeBytes)
 
     var smooth by remember { mutableStateOf(Settings.smoothDefault(context)) }
     var lastPos by remember {
@@ -177,7 +196,7 @@ fun PlayerScreen(
 
     val librarySubs = (source as? PlaySource.Local)?.item?.subtitles.orEmpty()
     val allSubs = librarySubs + torrentSubs + extraSubs
-    val subsDir = File(stream?.dir ?: (source as PlaySource.Local).item.folder, "subs")
+    val subsDir = source.subsDir
 
     val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
@@ -196,7 +215,7 @@ fun PlayerScreen(
             ).build()
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(RoutingDataSource.Factory(stream)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(RoutingDataSource.Factory(context, stream)))
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
@@ -222,7 +241,7 @@ fun PlayerScreen(
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subsOff)
             .setPreferredTextLanguage(chosen?.let { langOf(it) } ?: wantLang)
             .build()
-        val item = MediaItem.Builder().setUri(Uri.fromFile(source.video)).setSubtitleConfigurations(configs).build()
+        val item = MediaItem.Builder().setUri(source.uri).setSubtitleConfigurations(configs).build()
         val wasPlaying = player.playWhenReady || player.mediaItemCount == 0
         if (player.currentPosition > 0) lastPos = player.currentPosition
         player.setMediaItem(item, lastPos)
@@ -239,7 +258,7 @@ fun PlayerScreen(
         val existing = librarySubs + torrentSubs + extraSubs
         if (existing.any { langOf(it) == lang.lowercase() }) return@LaunchedEffect
         runCatching {
-            val best = OnlineSubs.search(context, source.video.name, lang).firstOrNull() ?: return@runCatching
+            val best = OnlineSubs.search(context, source.fileName, lang).firstOrNull() ?: return@runCatching
             val f = OnlineSubs.download(best, subsDir)
             extraSubs += f
             preferredSub = f
@@ -346,11 +365,14 @@ fun PlayerScreen(
     fun goFull(on: Boolean) {
         if (tablet) { manualFull = on; return }
         activity ?: return
-        manualFull = false
         if (on) {
+            // Full screen by button: stay landscape (either side) however the phone tilts,
+            // until the user shrinks it with the button or Back.
+            manualFull = true
+            lockedUntil = null
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            lockedUntil = "landscape"
         } else {
+            manualFull = false
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             lockedUntil = "portrait"
         }
@@ -551,7 +573,7 @@ fun PlayerScreen(
     // ── Sheets ──
     if (sheet == Sheet.Online) {
         OnlineSubsDialog(
-            videoName = source.video.name,
+            videoName = source.fileName,
             subsDir = subsDir,
             onPicked = { f ->
                 sheet = Sheet.None

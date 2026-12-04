@@ -124,6 +124,47 @@ object TorrentEngine {
 
     fun parseTorrent(bytes: ByteArray): TorrentInfo = TorrentInfo.bdecode(bytes)
 
+    /** Like [fetchMagnet] but returns the raw .torrent bytes (kept so downloads survive restarts). */
+    fun fetchMagnetBytes(magnet: String, timeoutSec: Int = 90): ByteArray? {
+        val tmp = File(cacheRoot, "meta").apply { mkdirs() }
+        return sm.fetchMagnet(magnet, timeoutSec, tmp)
+    }
+
+    /** Adds a normal (non-streaming) download of [wanted] files into [dir]. */
+    fun addDownload(ti: TorrentInfo, wanted: Set<Int>, dir: File): TorrentHandle {
+        dir.mkdirs()
+        val n = ti.files().numFiles()
+        val priorities = Array(n) { if (it in wanted) Priority.DEFAULT else Priority.IGNORE }
+        sm.download(ti, dir, null, priorities, null, org.libtorrent4j.swig.torrent_flags_t())
+        val h = sm.find(ti.infoHash()) ?: error("torrent not added")
+        h.unsetFlags(TorrentFlags.AUTO_MANAGED)
+        h.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        h.resume()
+        return h
+    }
+
+    fun pauseHandle(h: TorrentHandle) {
+        runCatching { h.unsetFlags(TorrentFlags.AUTO_MANAGED); h.pause() }
+    }
+
+    fun removeHandle(h: TorrentHandle) {
+        runCatching { if (h.isValid) sm.remove(h) }
+    }
+
+    /** A stream over a file of a running download, without changing what it downloads. */
+    fun streamFromDownload(task: DlTask, f: DlFile): ActiveStream? {
+        val h = task.handle?.takeIf { it.isValid } ?: return null
+        val ti = h.torrentFile() ?: return null
+        val fs = ti.files()
+        h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        return ActiveStream(
+            handle = h, title = f.name, dir = Downloads.dataDir(task.hash),
+            file = Downloads.localFile(task, f), fileSize = f.size,
+            torrentOffset = fs.fileOffset(f.index), pieceLength = ti.pieceLength(), numPieces = ti.numPieces(),
+            subtitles = emptyList(),
+        ).also { it.prioritizeFrom(0, 8) }
+    }
+
     private fun entries(ti: TorrentInfo): List<TorrentFileEntry> {
         val fs = ti.files()
         return (0 until fs.numFiles()).map { TorrentFileEntry(it, fs.fileName(it), fs.fileSize(it)) }
@@ -147,6 +188,7 @@ object TorrentEngine {
         val wanted = subs.map { it.index }.toSet() + fileIndex
         val priorities = Array(all.size) { if (it in wanted) Priority.DEFAULT else Priority.IGNORE }
 
+        existing(ti)?.let { if (Downloads.isDownloadHandle(it)) error("التورنت ده بيتحمّل في «التحميلات»، شغّله من هناك") }
         val handle = existing(ti)?.also { it.prioritizeFiles(priorities) }
             ?: run {
                 sm.download(ti, dir, null, priorities, null, TorrentFlags.SEQUENTIAL_DOWNLOAD)
@@ -189,6 +231,11 @@ object TorrentEngine {
     fun stopAndWipe(stream: ActiveStream?) {
         stream ?: return
         if (isInBackground(stream)) return
+        if (Downloads.isDownloadHandle(stream.handle)) {
+            // Streaming a file of a normal download: leave the download running.
+            runCatching { stream.handle.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) }
+            return
+        }
         try {
             if (stream.handle.isValid) sm.remove(stream.handle)
         } catch (_: Throwable) {

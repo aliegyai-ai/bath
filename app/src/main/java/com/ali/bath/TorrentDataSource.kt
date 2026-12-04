@@ -7,7 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -126,7 +126,7 @@ class TorrentDataSource(private val stream: ActiveStream) : BaseDataSource(true)
  * (subtitle files, library videos) to a plain file reader.
  */
 @OptIn(UnstableApi::class)
-class RoutingDataSource(private val stream: ActiveStream?) : DataSource {
+class RoutingDataSource(private val context: android.content.Context, private val stream: ActiveStream?) : DataSource {
     private val listeners = mutableListOf<TransferListener>()
     private var current: DataSource? = null
 
@@ -136,7 +136,7 @@ class RoutingDataSource(private val stream: ActiveStream?) : DataSource {
 
     override fun open(dataSpec: DataSpec): Long {
         val isTorrent = stream != null && dataSpec.uri.path == stream.file.absolutePath
-        val ds: DataSource = if (isTorrent) TorrentDataSource(stream!!) else FileDataSource()
+        val ds: DataSource = if (isTorrent) TorrentDataSource(stream!!) else DefaultDataSource(context, false)
         listeners.forEach { ds.addTransferListener(it) }
         current = ds
         return ds.open(dataSpec)
@@ -152,7 +152,7 @@ class RoutingDataSource(private val stream: ActiveStream?) : DataSource {
         current = null
     }
 
-    class Factory(private val stream: ActiveStream?) : DataSource.Factory {
-        override fun createDataSource(): DataSource = RoutingDataSource(stream)
+    class Factory(private val context: android.content.Context, private val stream: ActiveStream?) : DataSource.Factory {
+        override fun createDataSource(): DataSource = RoutingDataSource(context, stream)
     }
 }
