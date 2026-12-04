@@ -7,6 +7,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.TransferListener
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.io.RandomAccessFile
@@ -69,6 +71,7 @@ class TorrentDataSource(private val stream: ActiveStream) : BaseDataSource(true)
         var nudged = false
         while (!stream.handle.havePiece(piece)) {
             if (closed) throw InterruptedIOException("closed")
+            if (!stream.handle.isValid) throw IOException("torrent stopped")
             if (!nudged) {
                 stream.handle.setPieceDeadline(piece, 0)
                 nudged = true
@@ -115,5 +118,41 @@ class TorrentDataSource(private val stream: ActiveStream) : BaseDataSource(true)
 
     class Factory(private val stream: ActiveStream) : DataSource.Factory {
         override fun createDataSource(): DataSource = TorrentDataSource(stream)
+    }
+}
+
+/**
+ * Sends reads of the torrent video to [TorrentDataSource] and everything else
+ * (subtitle files, library videos) to a plain file reader.
+ */
+@OptIn(UnstableApi::class)
+class RoutingDataSource(private val stream: ActiveStream?) : DataSource {
+    private val listeners = mutableListOf<TransferListener>()
+    private var current: DataSource? = null
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        listeners += transferListener
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        val isTorrent = stream != null && dataSpec.uri.path == stream.file.absolutePath
+        val ds: DataSource = if (isTorrent) TorrentDataSource(stream!!) else FileDataSource()
+        listeners.forEach { ds.addTransferListener(it) }
+        current = ds
+        return ds.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        current?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri? = current?.uri
+
+    override fun close() {
+        current?.close()
+        current = null
+    }
+
+    class Factory(private val stream: ActiveStream?) : DataSource.Factory {
+        override fun createDataSource(): DataSource = RoutingDataSource(stream)
     }
 }

@@ -71,6 +71,8 @@ dependencies {
 
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
+    implementation("androidx.media3:media3-transformer:$media3Version")
+    implementation("androidx.media3:media3-effect:$media3Version")
 
     implementation("org.libtorrent4j:libtorrent4j:$libtorrentVersion")
     implementation("org.libtorrent4j:libtorrent4j-android-arm64:$libtorrentVersion")
