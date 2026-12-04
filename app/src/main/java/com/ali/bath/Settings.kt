@@ -16,6 +16,8 @@ object Settings {
     // Subtitles from the internet
     fun subdlKey(c: Context): String = prefs(c).getString("subdl_key", "").orEmpty()
     fun setSubdlKey(c: Context, key: String) = prefs(c).edit().putString("subdl_key", key.trim()).apply()
+    fun osKey(c: Context): String = prefs(c).getString("os_key", "").orEmpty()
+    fun setOsKey(c: Context, key: String) = prefs(c).edit().putString("os_key", key.trim()).apply()
     fun autoSubs(c: Context): Boolean = prefs(c).getBoolean("auto_subs", true)
     fun setAutoSubs(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_subs", on).apply()
 

@@ -811,6 +811,7 @@ fun SettingsScreen() {
     var tick by remember { mutableIntStateOf(0) }
     fun changed() { tick++ }
     var editKey by remember { mutableStateOf(false) }
+    var editOsKey by remember { mutableStateOf(false) }
     var cacheSize by remember { mutableLongStateOf(0L) }
     var libSize by remember { mutableLongStateOf(0L) }
     LaunchedEffect(tick) {
@@ -868,6 +869,13 @@ fun SettingsScreen() {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
+                            Text("مفتاح OpenSubtitles")
+                            Text(if (Settings.osKey(context).isBlank()) "مش متحط" else "متحط ✓ • بيجيب ترجمة متظبطة على النسخة بالظبط", color = Muted, fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { editOsKey = true }) { Text("تعديل", color = Accent) }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
                             Text("مفتاح SubDL")
                             Text(if (Settings.subdlKey(context).isBlank()) "مش متحط" else "متحط ✓", color = Muted, fontSize = 12.sp)
                         }
@@ -915,6 +923,7 @@ fun SettingsScreen() {
         }
     }
 
+    if (editOsKey) KeyDialog("مفتاح OpenSubtitles", Settings.osKey(context), onSave = { Settings.setOsKey(context, it); editOsKey = false; changed() }) { editOsKey = false }
     if (editKey) {
         var key by remember { mutableStateOf(Settings.subdlKey(context)) }
         AlertDialog(
@@ -932,6 +941,24 @@ fun SettingsScreen() {
             dismissButton = { TextButton(onClick = { editKey = false }) { Text("إلغاء") } },
         )
     }
+}
+
+@Composable
+private fun KeyDialog(title: String, initial: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var key by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Bg,
+        title = { Text(title, fontFamily = Ruqaa) },
+        text = {
+            OutlinedTextField(
+                value = key, onValueChange = { key = it }, singleLine = true,
+                textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+            )
+        },
+        confirmButton = { TextButton(onClick = { onSave(key) }) { Text("حفظ", color = Accent) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
+    )
 }
 
 private fun appVersion(c: Context): String =

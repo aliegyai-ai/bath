@@ -198,6 +198,19 @@ fun PlayerScreen(
     val allSubs = librarySubs + torrentSubs + extraSubs
     val subsDir = source.subsDir
 
+    /** The video's OpenSubtitles fingerprint, once its first and last 64 KB are on disk. */
+    val hashOf: () -> Pair<String, Long>? = {
+        when (source) {
+            is PlaySource.Torrent -> {
+                val st = source.stream
+                val need = listOf(st.pieceAt(0), st.pieceAt(65_535), st.pieceAt(st.fileSize - 65_536), st.lastPiece)
+                if (st.handle.isValid && need.all { st.handle.havePiece(it) }) OpenSubs.hashOfFile(st.file, st.fileSize) else null
+            }
+            is PlaySource.Local -> OpenSubs.hashOfFile(source.item.video)
+            is PlaySource.External -> OpenSubs.hashOfUri(context, source.uri)
+        }
+    }
+
     val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         val f = Library.importSubtitle(context, uri, subsDir)
@@ -252,14 +265,14 @@ fun PlayerScreen(
 
     // Arabic subtitle from the internet if none came with the video.
     LaunchedEffect(source) {
-        if (!Settings.autoSubs(context) || Settings.subdlKey(context).isBlank() || subsOff) return@LaunchedEffect
+        if (!Settings.autoSubs(context) || (Settings.subdlKey(context).isBlank() && Settings.osKey(context).isBlank()) || subsOff) return@LaunchedEffect
         delay(2500)
         val lang = Settings.subLang(context).let { if (it == "en") "EN" else "AR" }
         val existing = librarySubs + torrentSubs + extraSubs
         if (existing.any { langOf(it) == lang.lowercase() }) return@LaunchedEffect
         runCatching {
-            val best = OnlineSubs.search(context, source.fileName, lang).firstOrNull() ?: return@runCatching
-            val f = OnlineSubs.download(best, subsDir)
+            val best = OnlineSubs.search(context, source.fileName, lang, hashOf).firstOrNull() ?: return@runCatching
+            val f = OnlineSubs.download(context, best, subsDir)
             extraSubs += f
             preferredSub = f
             message = "اتجابت ترجمة من النت"
@@ -575,6 +588,7 @@ fun PlayerScreen(
         OnlineSubsDialog(
             videoName = source.fileName,
             subsDir = subsDir,
+            hash = hashOf,
             onPicked = { f ->
                 sheet = Sheet.None
                 extraSubs += f; preferredSub = f; subsOff = false
@@ -899,10 +913,10 @@ private fun QualitySheetContent(versions: List<Version>, current: Int, onPick: (
 }
 
 @Composable
-private fun OnlineSubsDialog(videoName: String, subsDir: File, onPicked: (File) -> Unit, onDismiss: () -> Unit) {
+private fun OnlineSubsDialog(videoName: String, subsDir: File, hash: () -> Pair<String, Long>?, onPicked: (File) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var hasKey by remember { mutableStateOf(Settings.subdlKey(context).isNotBlank()) }
+    var hasKey by remember { mutableStateOf(Settings.subdlKey(context).isNotBlank() || Settings.osKey(context).isNotBlank()) }
     var keyInput by remember { mutableStateOf("") }
     var lang by remember { mutableStateOf("AR") }
     var results by remember { mutableStateOf<List<OnlineSub>?>(null) }
@@ -913,7 +927,7 @@ private fun OnlineSubsDialog(videoName: String, subsDir: File, onPicked: (File) 
         if (!hasKey) return@LaunchedEffect
         results = null; error = null
         try {
-            results = OnlineSubs.search(context, videoName, lang)
+            results = OnlineSubs.search(context, videoName, lang, hash)
         } catch (_: OnlineSubs.NoKey) {
             hasKey = false
             error = "مفتاح SubDL مش شغال، حطه تاني"
@@ -964,7 +978,7 @@ private fun OnlineSubsDialog(videoName: String, subsDir: File, onPicked: (File) 
                                     busy = true
                                     scope.launch {
                                         try {
-                                            onPicked(OnlineSubs.download(sub, subsDir))
+                                            onPicked(OnlineSubs.download(context, sub, subsDir))
                                         } catch (e: Exception) {
                                             error = "معرفتش أنزّل الترجمة دي، جرّب غيرها"
                                         }
@@ -973,13 +987,14 @@ private fun OnlineSubsDialog(videoName: String, subsDir: File, onPicked: (File) 
                                 }.padding(vertical = 8.dp)
                             ) {
                                 Text(
-                                    (if (i == 0) "⭐ " else "") + sub.releaseName,
+                                    (if (sub.exact) "🎯 " else if (i == 0) "⭐ " else "") + sub.releaseName,
                                     fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
                                 )
                                 Text(
                                     (if (sub.language == "ar") "عربي" else if (sub.language == "en") "إنجليزي" else sub.language) +
-                                        (if (sub.author.isNotBlank()) " • ${sub.author}" else ""),
+                                        (if (sub.author.isNotBlank()) " • ${sub.author}" else "") + " • ${sub.source}" +
+                                        (if (sub.exact) " • متظبطة على النسخة دي بالظبط" else ""),
                                     color = Muted, fontSize = 12.sp,
                                 )
                             }
