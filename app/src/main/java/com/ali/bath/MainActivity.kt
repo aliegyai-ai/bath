@@ -309,7 +309,7 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
             }
             is Screen.Playing -> {
                 BackHandler { closePlayer(s) }
-                LaunchedEffect(Unit) { setFullscreen(true) }
+                LaunchedEffect(Unit) { (context as? android.app.Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
                 key(s) {
                     PlayerScreen(
                         source = s.source,

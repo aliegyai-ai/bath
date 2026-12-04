@@ -76,6 +76,12 @@ jobs:
             adb shell "am start -a android.intent.action.VIEW -p com.ali.bath -d 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10'" || true
             sleep 45
             adb shell screencap -p /sdcard/magnet.png || true; adb pull /sdcard/magnet.png magnet.png || true
+            adb shell settings put system accelerometer_rotation 0 || true
+            adb shell settings put system user_rotation 1 || true
+            sleep 5
+            adb shell screencap -p /sdcard/rotated.png || true; adb pull /sdcard/rotated.png rotated.png || true
+            adb shell settings put system user_rotation 0 || true
+            sleep 4
             adb shell input keyevent KEYCODE_BACK || true
             sleep 4
             adb shell screencap -p /sdcard/close.png || true; adb pull /sdcard/close.png close.png || true
