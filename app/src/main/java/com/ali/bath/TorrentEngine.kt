@@ -207,6 +207,8 @@ object TorrentEngine {
         folder.mkdirs()
         val ok = moveFile(stream.file, File(folder, stream.file.name))
         stream.subtitles.filter { it.file.exists() }.forEach { moveFile(it.file, File(folder, it.file.name)) }
+        File(stream.dir, "subs").listFiles().orEmpty().filter { it.isFile }
+            .forEach { moveFile(it, File(folder, it.name)) }
         background.update { jobs -> jobs.filterNot { it.stream.handle == stream.handle } }
         try {
             if (stream.handle.isValid) sm.remove(stream.handle)

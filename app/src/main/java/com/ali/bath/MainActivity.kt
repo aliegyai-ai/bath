@@ -372,9 +372,11 @@ fun HomeScreen(onSubmit: (Input) -> Unit, onLibrary: () -> Unit) {
     var link by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val bg by TorrentEngine.background.collectAsState()
+    var showSettings by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { onSubmit(Input.TorrentFile(it)) }
     }
+    if (showSettings) SettingsDialog { showSettings = false }
 
     Column(
         Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(24.dp),
@@ -439,6 +441,7 @@ fun HomeScreen(onSubmit: (Input) -> Unit, onLibrary: () -> Unit) {
         ) {
             Text(if (bg.isEmpty()) "📚  مكتبتي" else "📚  مكتبتي  •  ${bg.size} بيتحمّل")
         }
+        TextButton(onClick = { showSettings = true }) { Text("⚙  الإعدادات", color = Muted) }
 
         Spacer(Modifier.height(24.dp))
         Text(
@@ -446,6 +449,44 @@ fun HomeScreen(onSubmit: (Input) -> Unit, onLibrary: () -> Unit) {
             color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center,
         )
     }
+}
+
+@Composable
+fun SettingsDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var key by remember { mutableStateOf(Settings.subdlKey(context)) }
+    var auto by remember { mutableStateOf(Settings.autoSubs(context)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("الإعدادات") },
+        text = {
+            Column {
+                Text("مفتاح SubDL (لجلب الترجمة من النت)", fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it }, singleLine = true,
+                    placeholder = { Text("subdl_…") },
+                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("جيب ترجمة عربي تلقائي")
+                        Text("لو الفيديو مفيهوش ترجمة عربي، هيدوّر وينزّل الأنسب لوحده", color = Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = auto, onCheckedChange = { auto = it })
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                Settings.setSubdlKey(context, key)
+                Settings.setAutoSubs(context, auto)
+                onDismiss()
+            }) { Text("حفظ") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
+    )
 }
 
 // ───────────────────────── Library ─────────────────────────

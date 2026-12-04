@@ -46,6 +46,7 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -77,6 +78,15 @@ private fun subtitleMime(f: File) = when (f.extension.lowercase()) {
 private fun looksArabic(f: File) =
     Regex("""(?i)(\bar\b|ara|arab|عرب)""").containsMatchIn(f.nameWithoutExtension)
 
+private fun looksEnglish(f: File) =
+    Regex("""(?i)(\ben\b|eng|english)""").containsMatchIn(f.nameWithoutExtension)
+
+private fun langOf(f: File) = when {
+    looksArabic(f) -> "ar"
+    looksEnglish(f) -> "en"
+    else -> null
+}
+
 @kotlin.OptIn(ExperimentalLayoutApi::class)
 @OptIn(UnstableApi::class)
 @Composable
@@ -99,6 +109,9 @@ fun PlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var torrentSubs by remember { mutableStateOf(emptyList<File>()) }
     val extraSubs = remember { mutableStateListOf<File>() }
+    var preferredSub by remember { mutableStateOf<File?>(null) }
+    var showOnline by remember { mutableStateOf(false) }
+    val subsDir = File(stream?.dir ?: (source as PlaySource.Local).item.folder, "subs")
     var stats by remember { mutableStateOf(if (stream != null) "بيتصل بالمصادر…" else "") }
     var buffering by remember { mutableStateOf(true) }
     var showQuality by remember { mutableStateOf(false) }
@@ -109,9 +122,8 @@ fun PlayerScreen(
 
     val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
-        val dir = stream?.dir ?: (source as PlaySource.Local).item.folder
-        val f = Library.importSubtitle(context, uri, File(dir, "subs"))
-        if (f != null) extraSubs += f else message = "معرفتش أفتح ملف الترجمة"
+        val f = Library.importSubtitle(context, uri, subsDir)
+        if (f != null) { extraSubs += f; preferredSub = f } else message = "معرفتش أفتح ملف الترجمة"
     }
 
     val player = remember(source, smooth) {
@@ -134,14 +146,23 @@ fun PlayerScreen(
     }
 
     // (Re)load whenever the subtitle list changes; keeps the current position.
-    LaunchedEffect(player, allSubs) {
-        val firstDefault = allSubs.indexOfFirst { looksArabic(it) }.let { if (it == -1) 0 else it }
+    LaunchedEffect(player, allSubs, preferredSub) {
+        val chosen = preferredSub?.takeIf { it in allSubs }
+            ?: allSubs.firstOrNull { looksArabic(it) } ?: allSubs.firstOrNull()
+        // Arabic subtitles are often not UTF-8; convert copies so the text isn't garbled.
+        val utf8Dir = File(context.cacheDir, "subs-utf8")
+        val fixed = withContext(Dispatchers.IO) { allSubs.map { OnlineSubs.normalized(it, utf8Dir) } }
         val configs = allSubs.mapIndexed { i, f ->
-            MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(f))
+            MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(fixed[i]))
                 .setMimeType(subtitleMime(f))
                 .setLabel(f.nameWithoutExtension)
-                .setLanguage(if (looksArabic(f)) "ar" else null)
-                .setSelectionFlags(if (i == firstDefault) C.SELECTION_FLAG_DEFAULT else 0)
+                .setLanguage(langOf(f))
+                .setSelectionFlags(if (f == chosen) C.SELECTION_FLAG_DEFAULT else 0)
+                .build()
+        }
+        chosen?.let { c ->
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setPreferredTextLanguage(langOf(c) ?: "ar")
                 .build()
         }
         val item = MediaItem.Builder().setUri(Uri.fromFile(source.video)).setSubtitleConfigurations(configs).build()
@@ -149,6 +170,21 @@ fun PlayerScreen(
         player.setMediaItem(item, lastPos)
         player.prepare()
         player.playWhenReady = wasPlaying
+    }
+
+    // Fetch an Arabic subtitle from the internet automatically if none came with the video.
+    LaunchedEffect(source) {
+        if (!Settings.autoSubs(context) || Settings.subdlKey(context).isBlank()) return@LaunchedEffect
+        delay(2500)
+        val existing = librarySubs + torrentSubs + extraSubs
+        if (existing.any { looksArabic(it) }) return@LaunchedEffect
+        runCatching {
+            val best = OnlineSubs.search(context, source.video.name, "AR").firstOrNull() ?: return@runCatching
+            val f = OnlineSubs.download(best, subsDir)
+            extraSubs += f
+            preferredSub = f
+            message = "🌐 اتجابت ترجمة عربي من النت"
+        }
     }
 
     LaunchedEffect(pausedByDialog) { if (pausedByDialog) player.pause() }
@@ -194,6 +230,7 @@ fun PlayerScreen(
         if (stream != null || versions.size > 1) {
             Chip("🎚 ${versions.getOrNull(currentVersion)?.label ?: "الجودة"}") { showQuality = true }
         }
+        Chip("🌐 ترجمات من النت") { showOnline = true }
         Chip("💬 ترجمة من الموبايل") { subPicker.launch(arrayOf("*/*")) }
         Chip("🔤 الخط ${(textScale * 100).toInt()}٪") {
             textScale = when {
@@ -343,6 +380,20 @@ fun PlayerScreen(
         }
     }
 
+    if (showOnline) {
+        OnlineSubsDialog(
+            videoName = source.video.name,
+            subsDir = subsDir,
+            onPicked = { f ->
+                showOnline = false
+                extraSubs += f
+                preferredSub = f
+                message = "✅ اتضافت الترجمة"
+            },
+            onDismiss = { showOnline = false },
+        )
+    }
+
     if (showQuality) {
         QualityDialog(
             versions = versions,
@@ -432,6 +483,103 @@ private fun QualityDialog(
                 if (m == null) error = "ده مش رابط ماجنت صحيح" else onAdd(m)
             }) { Text("أضف وشغّل") }
         },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إغلاق") } },
+    )
+}
+
+
+@Composable
+private fun OnlineSubsDialog(videoName: String, subsDir: File, onPicked: (File) -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var hasKey by remember { mutableStateOf(Settings.subdlKey(context).isNotBlank()) }
+    var keyInput by remember { mutableStateOf("") }
+    var lang by remember { mutableStateOf("AR") }
+    var results by remember { mutableStateOf<List<OnlineSub>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(hasKey, lang) {
+        if (!hasKey) return@LaunchedEffect
+        results = null; error = null
+        try {
+            results = OnlineSubs.search(context, videoName, lang)
+        } catch (_: OnlineSubs.NoKey) {
+            hasKey = false
+            error = "مفتاح SubDL مش شغال، حطه تاني"
+        } catch (e: Exception) {
+            error = "مفيش نت أو الموقع مش بيرد. جرّب تاني."
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("ترجمات من النت") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp)) {
+                if (!hasKey) {
+                    Text("حط مفتاح SubDL مرة واحدة بس، وهيتحفظ على موبايلك.", color = Muted, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = keyInput, onValueChange = { keyInput = it },
+                        placeholder = { Text("subdl_…") }, singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                    )
+                    error?.let { Text(it, color = Color(0xFFFF6B6B), fontSize = 13.sp) }
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = {
+                        if (keyInput.isNotBlank()) { Settings.setSubdlKey(context, keyInput); hasKey = true }
+                    }) { Text("احفظ المفتاح") }
+                    return@Column
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("AR" to "عربي", "EN" to "إنجليزي", "AR,EN" to "الاتنين").forEach { (code, label) ->
+                        FilterChip(selected = lang == code, onClick = { lang = code }, label = { Text(label) })
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                when {
+                    busy -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp)); Spacer(Modifier.width(10.dp)); Text("بينزّل الترجمة…")
+                    }
+                    error != null -> Text(error!!, color = Color(0xFFFF6B6B))
+                    results == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp)); Spacer(Modifier.width(10.dp)); Text("بيدوّر…")
+                    }
+                    results!!.isEmpty() -> Text("ملقتش ترجمة للفيديو ده.", color = Muted)
+                    else -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                        results!!.forEachIndexed { i, sub ->
+                            Column(
+                                Modifier.fillMaxWidth().clickable {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            onPicked(OnlineSubs.download(sub, subsDir))
+                                        } catch (e: Exception) {
+                                            error = "معرفتش أنزّل الترجمة دي، جرّب غيرها"
+                                        }
+                                        busy = false
+                                    }
+                                }.padding(vertical = 8.dp)
+                            ) {
+                                Text(
+                                    (if (i == 0) "⭐ " else "") + sub.releaseName,
+                                    fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                                )
+                                Text(
+                                    (if (sub.language == "ar") "عربي" else if (sub.language == "en") "إنجليزي" else sub.language) +
+                                        (if (sub.author.isNotBlank()) " • ${sub.author}" else ""),
+                                    color = Muted, fontSize = 12.sp,
+                                )
+                            }
+                            HorizontalDivider(color = Color(0xFF232A36))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("إغلاق") } },
     )
 }

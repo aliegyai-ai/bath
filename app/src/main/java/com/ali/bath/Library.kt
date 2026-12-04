@@ -37,7 +37,9 @@ object Library {
             val files = dir.listFiles().orEmpty()
             val video = files.filter { it.extension.lowercase() in VIDEO_EXT }.maxByOrNull { it.length() }
                 ?: return@mapNotNull null
-            LibraryItem(dir, video, files.filter { it.extension.lowercase() in SUB_EXT })
+            val subs = (files.toList() + File(dir, "subs").listFiles().orEmpty())
+                .filter { it.isFile && it.extension.lowercase() in SUB_EXT }
+            LibraryItem(dir, video, subs)
         }.sortedByDescending { it.folder.lastModified() }
     }
 
