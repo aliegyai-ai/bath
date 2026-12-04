@@ -8,7 +8,9 @@ val media3Version = "1.9.0"
 
 android {
     namespace = "com.ali.bath"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.ali.bath"
