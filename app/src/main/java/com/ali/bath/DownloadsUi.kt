@@ -366,7 +366,7 @@ private fun ZoomableImage(uri: Uri) {
     Box(
         Modifier.fillMaxSize()
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero } else scale = 2.5f }) }
-            .transformable(state, lockRotationOnZoomOut = true, canPan = { scale > 1f }),
+            .transformable(state, canPan = { scale > 1f }),
         contentAlignment = Alignment.Center,
     ) {
         val b = bmp
