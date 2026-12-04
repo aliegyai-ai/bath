@@ -99,7 +99,20 @@ object TorrentEngine {
         cacheRoot.mkdirs()
         libraryRoot = File(context.filesDir, "library").apply { mkdirs() }
         session = SessionManager(false).also { it.start() }
+        Settings.init(context)
+        applyRateLimit(Settings.rateLimitKb(context))
     }
+
+    /** KB/s; 0 = unlimited. */
+    fun applyRateLimit(kb: Int) {
+        runCatching { sm.downloadRateLimit(if (kb <= 0) 0 else kb * 1024) }
+    }
+
+    fun cacheBytes(): Long = if (::cacheRoot.isInitialized)
+        cacheRoot.walkBottomUp().filter { it.isFile }.sumOf { it.length() } else 0L
+
+    fun libraryBytes(): Long = if (::libraryRoot.isInitialized)
+        libraryRoot.walkBottomUp().filter { it.isFile }.sumOf { it.length() } else 0L
 
     private val sm get() = session ?: error("engine not started")
 

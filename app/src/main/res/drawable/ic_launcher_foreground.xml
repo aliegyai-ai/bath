@@ -1,23 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Play triangle with three "signal" arcs: streaming -->
+<!-- Gold rings around a play mark, on red velvet (classic cinema) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#FF8A3D"
-        android:pathData="M44,38 L70,54 L44,70 Z" />
-    <path
-        android:strokeColor="#FF8A3D"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
+        android:strokeColor="#E2B45A"
+        android:strokeWidth="1.6"
         android:fillColor="#00000000"
-        android:pathData="M30,40 A20,20 0 0 0 30,68" />
+        android:pathData="M54,24a30,30 0 1,0 0.01,0z" />
     <path
-        android:strokeColor="#FFB27A"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
+        android:strokeColor="#E2B45A"
+        android:strokeWidth="0.8"
         android:fillColor="#00000000"
-        android:pathData="M78,40 A20,20 0 0 1 78,68" />
+        android:pathData="M54,28.5a25.5,25.5 0 1,0 0.01,0z" />
+    <path
+        android:fillColor="#E2B45A"
+        android:pathData="M54,33a21,21 0 1,0 0.01,0z" />
+    <path
+        android:fillColor="#2A0C11"
+        android:pathData="M48,43 L64,54 L48,65 Z" />
 </vector>

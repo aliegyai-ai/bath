@@ -1,34 +1,61 @@
 package com.ali.bath
 
-import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
+import android.util.Rational
 import android.view.OrientationEventListener
-import android.view.View
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.content.res.ResourcesCompat
+import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -37,6 +64,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -49,6 +78,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 /** What the player plays: a torrent that's still downloading, or a saved library video. */
 sealed interface PlaySource {
@@ -87,7 +117,18 @@ private fun langOf(f: File) = when {
     else -> null
 }
 
-@kotlin.OptIn(ExperimentalLayoutApi::class)
+
+private fun fmtTime(ms: Long): String {
+    val s = (ms.coerceAtLeast(0) / 1000)
+    return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+    else String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
+}
+
+private enum class Sheet { None, Quality, Subs, Speed, Online }
+
+private data class TrackChoice(val label: String, val group: Tracks.Group?, val index: Int, val selected: Boolean)
+
+@kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -98,32 +139,50 @@ fun PlayerScreen(
     onSwitchVersion: (index: Int, positionMs: Long) -> Unit,
     onAddVersion: (magnet: String, positionMs: Long) -> Unit,
     onError: (String) -> Unit,
+    onBack: () -> Unit,
     pausedByDialog: Boolean,
 ) {
     val context = LocalContext.current
+    val activity = context as? ComponentActivity
     val stream = (source as? PlaySource.Torrent)?.stream
+    val key = videoKey(source.video.name, (stream?.fileSize ?: source.video.length()))
 
-    var smooth by remember { mutableStateOf(false) }
-    var lastPos by remember { mutableLongStateOf(startPositionMs) }
-    var textScale by remember { mutableFloatStateOf(1f) }
-    var controlsVisible by remember { mutableStateOf(true) }
+    var smooth by remember { mutableStateOf(Settings.smoothDefault(context)) }
+    var lastPos by remember {
+        mutableLongStateOf(if (startPositionMs > 0) startPositionMs else if (Settings.resume(context)) Settings.position(context, key) else 0L)
+    }
+    var textScale by remember { mutableFloatStateOf(Settings.subScale(context)) }
+    var subOffset by remember { mutableLongStateOf(0L) }
     var torrentSubs by remember { mutableStateOf(emptyList<File>()) }
     val extraSubs = remember { mutableStateListOf<File>() }
     var preferredSub by remember { mutableStateOf<File?>(null) }
-    var showOnline by remember { mutableStateOf(false) }
-    val subsDir = File(stream?.dir ?: (source as PlaySource.Local).item.folder, "subs")
+    var subsOff by remember { mutableStateOf(Settings.subLang(context) == "off") }
     var stats by remember { mutableStateOf(if (stream != null) "بيتصل بالمصادر…" else "") }
+    var progressPct by remember { mutableIntStateOf(0) }
+    var availability by remember { mutableStateOf(BooleanArray(0)) }
     var buffering by remember { mutableStateOf(true) }
-    var showQuality by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
+    var position by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var speed by remember { mutableFloatStateOf(Settings.defaultSpeed(context)) }
+    var controls by remember { mutableStateOf(true) }
+    var touchTick by remember { mutableIntStateOf(0) }
+    var locked by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf(Sheet.None) }
     var message by remember { mutableStateOf<String?>(null) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    var textTracks by remember { mutableStateOf(emptyList<TrackChoice>()) }
+    var audioTracks by remember { mutableStateOf(emptyList<TrackChoice>()) }
+    var inPip by remember { mutableStateOf(false) }
 
     val librarySubs = (source as? PlaySource.Local)?.item?.subtitles.orEmpty()
     val allSubs = librarySubs + torrentSubs + extraSubs
+    val subsDir = File(stream?.dir ?: (source as PlaySource.Local).item.folder, "subs")
 
     val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         val f = Library.importSubtitle(context, uri, subsDir)
-        if (f != null) { extraSubs += f; preferredSub = f } else message = "معرفتش أفتح ملف الترجمة"
+        if (f != null) { extraSubs += f; preferredSub = f; subsOff = false } else message = "معرفتش أفتح ملف الترجمة"
     }
 
     val player = remember(source, smooth) {
@@ -138,20 +197,18 @@ fun PlayerScreen(
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(RoutingDataSource.Factory(stream)))
-            .build().apply {
-                trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setPreferredTextLanguage("ar")
-                    .build()
-            }
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
+            .build()
     }
 
-    // (Re)load whenever the subtitle list changes; keeps the current position.
-    LaunchedEffect(player, allSubs, preferredSub) {
+    // (Re)load whenever the subtitle list, the chosen one or the timing changes; keeps the position.
+    LaunchedEffect(player, allSubs, preferredSub, subOffset, subsOff) {
+        val wantLang = Settings.subLang(context).takeIf { it != "off" } ?: "ar"
         val chosen = preferredSub?.takeIf { it in allSubs }
-            ?: allSubs.firstOrNull { looksArabic(it) } ?: allSubs.firstOrNull()
-        // Arabic subtitles are often not UTF-8; convert copies so the text isn't garbled.
-        val utf8Dir = File(context.cacheDir, "subs-utf8")
-        val fixed = withContext(Dispatchers.IO) { allSubs.map { OnlineSubs.normalized(it, utf8Dir) } }
+            ?: allSubs.firstOrNull { langOf(it) == wantLang } ?: allSubs.firstOrNull()
+        val dir = File(context.cacheDir, "subs-utf8")
+        val fixed = withContext(Dispatchers.IO) { allSubs.map { OnlineSubs.normalized(it, dir, subOffset) } }
         val configs = allSubs.mapIndexed { i, f ->
             MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(fixed[i]))
                 .setMimeType(subtitleMime(f))
@@ -160,30 +217,33 @@ fun PlayerScreen(
                 .setSelectionFlags(if (f == chosen) C.SELECTION_FLAG_DEFAULT else 0)
                 .build()
         }
-        chosen?.let { c ->
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                .setPreferredTextLanguage(langOf(c) ?: "ar")
-                .build()
-        }
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subsOff)
+            .setPreferredTextLanguage(chosen?.let { langOf(it) } ?: wantLang)
+            .build()
         val item = MediaItem.Builder().setUri(Uri.fromFile(source.video)).setSubtitleConfigurations(configs).build()
         val wasPlaying = player.playWhenReady || player.mediaItemCount == 0
+        if (player.currentPosition > 0) lastPos = player.currentPosition
         player.setMediaItem(item, lastPos)
+        player.setPlaybackSpeed(speed)
         player.prepare()
         player.playWhenReady = wasPlaying
     }
 
-    // Fetch an Arabic subtitle from the internet automatically if none came with the video.
+    // Arabic subtitle from the internet if none came with the video.
     LaunchedEffect(source) {
-        if (!Settings.autoSubs(context) || Settings.subdlKey(context).isBlank()) return@LaunchedEffect
+        if (!Settings.autoSubs(context) || Settings.subdlKey(context).isBlank() || subsOff) return@LaunchedEffect
         delay(2500)
+        val lang = Settings.subLang(context).let { if (it == "en") "EN" else "AR" }
         val existing = librarySubs + torrentSubs + extraSubs
-        if (existing.any { looksArabic(it) }) return@LaunchedEffect
+        if (existing.any { langOf(it) == lang.lowercase() }) return@LaunchedEffect
         runCatching {
-            val best = OnlineSubs.search(context, source.video.name, "AR").firstOrNull() ?: return@runCatching
+            val best = OnlineSubs.search(context, source.video.name, lang).firstOrNull() ?: return@runCatching
             val f = OnlineSubs.download(best, subsDir)
             extraSubs += f
             preferredSub = f
-            message = "🌐 اتجابت ترجمة عربي من النت"
+            message = "اتجابت ترجمة من النت"
         }
     }
 
@@ -195,70 +255,98 @@ fun PlayerScreen(
                 buffering = state == Player.STATE_BUFFERING
             }
 
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                fun list(type: Int, fallback: String) = tracks.groups.filter { it.type == type }.flatMap { g ->
+                    (0 until g.length).filter { g.isTrackSupported(it) }.map { i ->
+                        val f = g.getTrackFormat(i)
+                        val name = f.label ?: f.language?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale("ar")) } ?: fallback
+                        TrackChoice(name, g, i, g.isTrackSelected(i))
+                    }
+                }
+                textTracks = list(C.TRACK_TYPE_TEXT, "ترجمة")
+                audioTracks = list(C.TRACK_TYPE_AUDIO, "صوت")
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 onError("الفيديو مش راضي يشتغل (${error.errorCodeName}). ممكن نوع الملف مش مدعوم.")
             }
         }
         player.addListener(listener)
         onDispose {
+            Settings.savePosition(context, key, player.currentPosition, player.duration.coerceAtLeast(0))
             player.removeListener(listener)
             player.release()
         }
     }
 
+    // Clock: position, stats, subtitles that finished downloading, resume point.
     LaunchedEffect(player) {
+        var n = 0
         while (true) {
-            if (player.currentPosition > 0) lastPos = player.currentPosition
-            if (stream != null) runCatching {
+            position = player.currentPosition
+            duration = player.duration.coerceAtLeast(0)
+            if (position > 0) lastPos = position
+            if (++n % 10 == 0 && position > 0) Settings.savePosition(context, key, position, duration)
+            if (stream != null && n % 2 == 0) runCatching {
                 val st = stream.status()
                 if (st != null) {
-                    val p = (st.progress() * 100).toInt()
-                    stats = "⬇ ${formatSpeed(st.downloadRate().toLong())}  •  ${st.numPeers()} مصدر  •  اتحمّل $p٪"
+                    progressPct = (st.progress() * 100).toInt()
+                    stats = "${formatSpeed(st.downloadRate().toLong())}  •  ${st.numPeers()} مصدر  •  اتحمّل $progressPct٪"
                 }
-                val ready = withContext(Dispatchers.Default) {
-                    stream.subtitles.filter { stream.subtitleReady(it) }.map { it.file }
+                val (ready, avail) = withContext(Dispatchers.Default) {
+                    val r = stream.subtitles.filter { stream.subtitleReady(it) }.map { it.file }
+                    val first = stream.firstPiece; val last = stream.lastPiece
+                    val buckets = 120
+                    val a = BooleanArray(buckets) { b ->
+                        val p = first + ((last - first).toLong() * b / (buckets - 1)).toInt()
+                        stream.handle.isValid && stream.handle.havePiece(p)
+                    }
+                    r to a
                 }
                 if (ready != torrentSubs) torrentSubs = ready
+                availability = avail
             }
-            delay(1000)
+            delay(500)
         }
     }
 
+    // Controls hide themselves after a few seconds of playback.
+    LaunchedEffect(controls, playing, touchTick, sheet) {
+        if (controls && playing && sheet == Sheet.None) {
+            delay(3500); controls = false
+        }
+    }
     LaunchedEffect(message) { if (message != null) { delay(3000); message = null } }
+    LaunchedEffect(hint) { if (hint != null) { delay(900); hint = null } }
 
-    val playerChips: @Composable () -> Unit = {
-        if (stream != null || versions.size > 1) {
-            Chip("🎚 ${versions.getOrNull(currentVersion)?.label ?: "الجودة"}") { showQuality = true }
-        }
-        Chip("🌐 ترجمات من النت") { showOnline = true }
-        Chip("💬 ترجمة من الموبايل") { subPicker.launch(arrayOf("*/*")) }
-        Chip("🔤 الخط ${(textScale * 100).toInt()}٪") {
-            textScale = when {
-                textScale < 0.9f -> 1f
-                textScale < 1.2f -> 1.35f
-                textScale < 1.6f -> 1.7f
-                else -> 0.8f
-            }
-        }
-        if (stream != null) {
-            Chip(if (smooth) "🐢 سلس ✓" else "🐢 سلس", active = smooth) {
-                lastPos = player.currentPosition
-                smooth = !smooth
-                message = if (smooth) "وضع التشغيل السلس شغال: هيحمّل جزء أكبر قبل ما يكمّل" else "رجع للوضع العادي"
-            }
-        }
+    // Picture-in-picture
+    DisposableEffect(activity) {
+        val l = Consumer<PictureInPictureModeChangedInfo> { inPip = it.isInPictureInPictureMode }
+        activity?.addOnPictureInPictureModeChangedListener(l)
+        onDispose { activity?.removeOnPictureInPictureModeChangedListener(l) }
+    }
+    fun enterPip() {
+        activity ?: return
+        runCatching {
+            activity.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
+        }.onFailure { message = "الجهاز ده مش بيدعم صورة جوه صورة" }
     }
 
-    // ── Small (portrait) vs full screen (landscape) ──
-    val activity = context as? Activity
+    // ── Small vs full screen ──
+    val tablet = isTablet()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val full = isLandscape
-    // After a button press we lock the orientation until the phone is physically turned
-    // the same way, then unlock so turning the phone works again.
+    var manualFull by remember { mutableStateOf(false) }
+    val full = inPip || manualFull || (isLandscape && !tablet)
     var lockedUntil by remember { mutableStateOf<String?>(null) }
 
     fun goFull(on: Boolean) {
+        if (tablet) { manualFull = on; return }
         activity ?: return
+        manualFull = false
         if (on) {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             lockedUntil = "landscape"
@@ -291,202 +379,502 @@ fun PlayerScreen(
             if (full) {
                 c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 c.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                c.show(WindowInsetsCompat.Type.systemBars())
-            }
+            } else c.show(WindowInsetsCompat.Type.systemBars())
         }
         onDispose { }
     }
+    // Restore the system brightness when leaving.
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.window?.let { w ->
+                w.attributes = w.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+            }
+        }
+    }
 
-    // In full screen, Back just shrinks the video (like YouTube).
-    BackHandler(enabled = full) { goFull(false) }
+    BackHandler(enabled = full && !inPip) { goFull(false) }
+    BackHandler(enabled = sheet != Sheet.None) { sheet = Sheet.None }
 
-    Column(
-        Modifier.fillMaxSize().background(if (full) Color.Black else Bg)
-            .then(if (full) Modifier else Modifier.statusBarsPadding())
-    ) {
-        Box(
-            (if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-                .background(Color.Black)
-        ) {
+    // ── Pieces of UI ──
+    val subColor = if (Settings.subColor(context) == "yellow") android.graphics.Color.rgb(255, 221, 87) else android.graphics.Color.WHITE
+    val subBg = if (Settings.subBackground(context)) 0x8C000000.toInt() else android.graphics.Color.TRANSPARENT
+    val naskhTypeface = remember { runCatching { ResourcesCompat.getFont(context, R.font.naskh) }.getOrNull() }
+
+    val video: @Composable (Modifier) -> Unit = { mod ->
+        Box(mod.background(Color.Black)) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
+                        useController = false
                         keepScreenOn = true
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
-                        setShowSubtitleButton(true)
-                        setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v ->
-                            controlsVisible = v == View.VISIBLE
-                        })
-                        subtitleView?.apply {
-                            setApplyEmbeddedFontSizes(false)
-                            setStyle(
-                                CaptionStyleCompat(
-                                    android.graphics.Color.WHITE, 0x66000000, android.graphics.Color.TRANSPARENT,
-                                    CaptionStyleCompat.EDGE_TYPE_OUTLINE, android.graphics.Color.BLACK, null,
-                                )
-                            )
-                        }
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                        subtitleView?.setApplyEmbeddedFontSizes(false)
+                        subtitleView?.setApplyEmbeddedStyles(false)
                     }
                 },
                 update = { view ->
                     view.player = player
-                    view.setFullscreenButtonState(full)
-                    view.setFullscreenButtonClickListener { wantFull -> goFull(wantFull) }
-                    view.subtitleView?.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * textScale)
+                    view.subtitleView?.apply {
+                        setStyle(CaptionStyleCompat(subColor, subBg, android.graphics.Color.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_OUTLINE, android.graphics.Color.BLACK, naskhTypeface))
+                        setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * textScale * (if (full) 1f else 1.15f))
+                        setBottomPaddingFraction(if (controls && !inPip) 0.16f else 0.06f)
+                    }
                 },
                 modifier = Modifier.fillMaxSize(),
             )
-
-            // In full screen the info and buttons float over the video while the controls show.
-            if (full && stream != null && (controlsVisible || buffering)) {
-                StatsBox(source.title, stats, buffering, smooth, Modifier.align(Alignment.TopStart).padding(12.dp))
-            }
-            if (full && controlsVisible) {
-                Row(Modifier.align(Alignment.TopEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    playerChips()
-                }
-            }
+            if (!inPip) VideoOverlay(
+                title = source.title,
+                full = full,
+                controls = controls,
+                locked = locked,
+                playing = playing,
+                buffering = buffering,
+                smooth = smooth,
+                position = position,
+                duration = duration,
+                availability = availability,
+                hint = hint,
+                onToggleControls = { controls = !controls; touchTick++ },
+                onTouch = { touchTick++ },
+                onPlayPause = { if (player.isPlaying) player.pause() else { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); player.play() }; touchTick++ },
+                onSeekBy = { d ->
+                    player.seekTo((player.currentPosition + d).coerceIn(0, maxOf(0, player.duration)))
+                    hint = if (d > 0) "+10 ثواني" else "-10 ثواني"
+                    touchTick++
+                },
+                onSeekTo = { player.seekTo(it); touchTick++ },
+                onVolume = { delta ->
+                    val am = context.getSystemService(AudioManager::class.java)
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    val next = (cur + delta).coerceIn(0, max)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                    hint = "الصوت ${next * 100 / max}٪"
+                },
+                onBrightness = { delta ->
+                    activity?.window?.let { w ->
+                        val now = w.attributes.screenBrightness.let { if (it < 0) 0.5f else it }
+                        val next = (now + delta).coerceIn(0.02f, 1f)
+                        w.attributes = w.attributes.apply { screenBrightness = next }
+                        hint = "الإضاءة ${(next * 100).toInt()}٪"
+                    }
+                },
+                onLock = { locked = !locked; controls = true; touchTick++ },
+                onPip = { enterPip() },
+                onFull = { goFull(!full) },
+                onBack = { if (full) goFull(false) else onBack() },
+                onSheet = { sheet = it; touchTick++ },
+                qualityLabel = versions.getOrNull(currentVersion)?.label,
+                speed = speed,
+            )
             message?.let {
                 Text(
-                    it, color = Color.White,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 70.dp)
-                        .background(Color(0xCC000000), RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
+                    it, color = Ivory, fontSize = 14.sp,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp)
+                        .background(Color(0xE62A0C11), RoundedCornerShape(12.dp))
+                        .border(1.dp, Accent, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                 )
-            }
-        }
-
-        // Small mode: details and buttons under the video, like YouTube.
-        if (!full) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                Text(
-                    source.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
-                )
-                if (stream != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(stats, color = Muted, fontSize = 13.sp)
-                    if (buffering) Text(if (smooth) "وضع سلس: بيحمّل جزء كبير قدام…" else "بيجهّز الجزء الجاي…", color = Accent, fontSize = 13.sp)
-                }
-                Spacer(Modifier.height(14.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    playerChips()
-                    Chip("⛶ ملء الشاشة") { goFull(true) }
-                }
-                Spacer(Modifier.height(18.dp))
-                Text("💡 لف الموبايل بالعرض أو دوس ⛶ عشان يملا الشاشة.", color = Muted, fontSize = 12.sp)
             }
         }
     }
 
-    if (showOnline) {
+    val details: @Composable (Modifier) -> Unit = { mod ->
+        Column(mod.verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                source.title, fontFamily = Ruqaa, fontSize = 24.sp, lineHeight = 32.sp, color = Ivory, maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+            )
+            if (stream != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Download, null, tint = Accent, modifier = Modifier.size(18.dp))
+                    Text(stats, color = Muted, fontSize = 14.sp)
+                }
+                if (buffering) Text(if (smooth) "وضع سلس: بيحمّل جزء كبير قدام…" else "بيجهّز الجزء الجاي…", color = Accent, fontSize = 13.sp)
+            }
+            Ornament()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (stream != null || versions.size > 1) PillButton(Icons.Rounded.HighQuality, "الجودة ${versions.getOrNull(currentVersion)?.label?.substringBefore(" ") ?: ""}") { sheet = Sheet.Quality }
+                PillButton(Icons.Rounded.ClosedCaption, if (subsOff) "الترجمة: مقفولة" else "الترجمة", active = !subsOff && allSubs.isNotEmpty()) { sheet = Sheet.Subs }
+                PillButton(Icons.Rounded.Language, "ترجمات من النت") { sheet = Sheet.Online }
+                PillButton(Icons.Rounded.Speed, String.format(Locale.US, "%.2gx", speed)) { sheet = Sheet.Speed }
+                if (stream != null) PillButton(Icons.Rounded.SlowMotionVideo, "سلس", active = smooth) {
+                    lastPos = player.currentPosition
+                    smooth = !smooth
+                    message = if (smooth) "وضع التشغيل السلس شغال" else "رجع للوضع العادي"
+                }
+                PillButton(Icons.Rounded.PictureInPictureAlt, "صورة جوه صورة") { enterPip() }
+                PillButton(Icons.Rounded.Fullscreen, "ملء الشاشة") { goFull(true) }
+            }
+            if (versions.size > 1 || stream != null) {
+                Column(
+                    Modifier.fillMaxWidth().background(Card, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("الجودات المتاحة", fontFamily = Ruqaa, fontSize = 18.sp)
+                        TextButton(onClick = { sheet = Sheet.Quality }) { Text("أضف نسخة", color = Accent, fontSize = 13.sp) }
+                    }
+                    versions.forEachIndexed { i, v ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = i != currentVersion) { onSwitchVersion(i, player.currentPosition) }.padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(v.label.substringBefore(" ") + if (i == currentVersion) " — النسخة الحالية" else "", color = if (i == currentVersion) Accent else Ivory, fontSize = 15.sp)
+                            Text(v.label.substringAfter("(", "").removeSuffix(")").substringAfter("• "), color = Muted, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+            Text("اضغط مرتين على الجنب للتقديم والترجيع 10 ثواني • اسحب على اليمين للصوت وعلى الشمال للإضاءة", color = Muted, fontSize = 12.sp)
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(if (full) Color.Black else Bg)) {
+        when {
+            full -> video(Modifier.fillMaxSize())
+            tablet && isLandscape -> Row(Modifier.fillMaxSize().systemBarsPadding()) {
+                Column(Modifier.weight(1.7f).fillMaxHeight().padding(16.dp), verticalArrangement = Arrangement.Center) {
+                    video(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)))
+                }
+                details(Modifier.weight(1f).fillMaxHeight())
+            }
+            else -> Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                video(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                details(Modifier.fillMaxWidth().weight(1f))
+            }
+        }
+    }
+
+    // ── Sheets ──
+    if (sheet == Sheet.Online) {
         OnlineSubsDialog(
             videoName = source.video.name,
             subsDir = subsDir,
             onPicked = { f ->
-                showOnline = false
-                extraSubs += f
-                preferredSub = f
-                message = "✅ اتضافت الترجمة"
+                sheet = Sheet.None
+                extraSubs += f; preferredSub = f; subsOff = false
+                message = "اتضافت الترجمة"
             },
-            onDismiss = { showOnline = false },
+            onDismiss = { sheet = Sheet.None },
         )
     }
-
-    if (showQuality) {
-        QualityDialog(
-            versions = versions,
-            current = currentVersion,
-            onPick = { i ->
-                showQuality = false
-                if (i != currentVersion) onSwitchVersion(i, player.currentPosition)
-            },
-            onAdd = { magnet ->
-                showQuality = false
-                onAddVersion(magnet, player.currentPosition)
-            },
-            onDismiss = { showQuality = false },
-        )
-    }
-}
-
-@Composable
-private fun StatsBox(title: String, stats: String, buffering: Boolean, smooth: Boolean, modifier: Modifier) {
-    Column(
-        modifier.background(Color(0x99000000), RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 6.dp)
-    ) {
-        Text(
-            title, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 300.dp),
-            style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
-        )
-        Text(stats, color = Color(0xFFCCCCCC), fontSize = 12.sp)
-        if (buffering) Text(if (smooth) "وضع سلس: بيحمّل جزء كبير قدام…" else "بيجهّز الجزء الجاي…", color = Accent, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun Chip(text: String, active: Boolean = false, onClick: () -> Unit) {
-    Text(
-        text,
-        color = if (active) Color.Black else Color.White,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier
-            .background(if (active) Accent else Color(0xAA000000), RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    )
-}
-
-@Composable
-private fun QualityDialog(
-    versions: List<Version>,
-    current: Int,
-    onPick: (Int) -> Unit,
-    onAdd: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var link by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("الجودة") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                versions.forEachIndexed { i, v ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onPick(i) }.padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = i == current, onClick = { onPick(i) })
-                        Text(v.label)
+    if (sheet == Sheet.Quality || sheet == Sheet.Subs || sheet == Sheet.Speed) {
+        ModalBottomSheet(onDismissRequest = { sheet = Sheet.None }, containerColor = Bg, contentColor = Ivory) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+                when (sheet) {
+                    Sheet.Speed -> {
+                        SectionTitle("سرعة التشغيل")
+                        Spacer(Modifier.height(8.dp))
+                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { s ->
+                            SheetRow(String.format(Locale.US, "%sx", if (s == 1f) "1.0" else s.toString()) + if (s == 1f) "  (عادي)" else "", selected = s == speed) {
+                                speed = s; player.setPlaybackSpeed(s); sheet = Sheet.None
+                            }
+                        }
                     }
+                    Sheet.Subs -> {
+                        SectionTitle("الترجمة")
+                        Spacer(Modifier.height(6.dp))
+                        SheetRow("بدون ترجمة", selected = subsOff) { subsOff = true; sheet = Sheet.None }
+                        textTracks.forEach { t ->
+                            SheetRow(t.label, selected = !subsOff && t.selected) {
+                                subsOff = false
+                                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(t.group!!.mediaTrackGroup, t.index))
+                                    .build()
+                                sheet = Sheet.None
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PillButton(Icons.Rounded.Language, "من النت") { sheet = Sheet.Online }
+                            PillButton(Icons.Rounded.FolderOpen, "من الموبايل") { sheet = Sheet.None; subPicker.launch(arrayOf("*/*")) }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text("حجم الخط", color = Muted)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PillButton(Icons.Rounded.Remove, "أصغر") { textScale = (textScale - 0.15f).coerceAtLeast(0.6f) }
+                            Text("${(textScale * 100).toInt()}٪", fontSize = 16.sp)
+                            PillButton(Icons.Rounded.Add, "أكبر") { textScale = (textScale + 0.15f).coerceAtMost(2.2f) }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text("توقيت الترجمة (لو مش ظابطة مع الكلام)", color = Muted)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PillButton(Icons.Rounded.Remove, "أبدر ½ ثانية") { subOffset -= 500 }
+                            Text(String.format(Locale.US, "%+.1f ث", subOffset / 1000.0), fontSize = 16.sp)
+                            PillButton(Icons.Rounded.Add, "أتأخر ½ ثانية") { subOffset += 500 }
+                        }
+                        if (audioTracks.size > 1) {
+                            Spacer(Modifier.height(16.dp))
+                            SectionTitle("الصوت")
+                            audioTracks.forEach { t ->
+                                SheetRow(t.label, selected = t.selected) {
+                                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                        .setOverrideForType(TrackSelectionOverride(t.group!!.mediaTrackGroup, t.index))
+                                        .build()
+                                    sheet = Sheet.None
+                                }
+                            }
+                        }
+                    }
+                    Sheet.Quality -> QualitySheetContent(
+                        versions = versions,
+                        current = currentVersion,
+                        onPick = { i -> sheet = Sheet.None; if (i != currentVersion) onSwitchVersion(i, player.currentPosition) },
+                        onAdd = { m -> sheet = Sheet.None; onAddVersion(m, player.currentPosition) },
+                    )
+                    else -> {}
                 }
-                Spacer(Modifier.height(12.dp))
-                Text("أضف نسخة بجودة تانية", fontWeight = FontWeight.Bold)
-                Text("حط رابط ماجنت لنفس الفيلم بجودة مختلفة، والفيديو هيكمّل من نفس الدقيقة.", fontSize = 13.sp, color = Muted)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = link, onValueChange = { link = it; error = null },
-                    placeholder = { Text("magnet:?…") },
-                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
-                    isError = error != null, supportingText = error?.let { { Text(it) } },
-                    maxLines = 3,
+            }
+        }
+    }
+}
+
+// ───────────────────────── Overlay controls ─────────────────────────
+
+@Composable
+private fun VideoOverlay(
+    title: String,
+    full: Boolean,
+    controls: Boolean,
+    locked: Boolean,
+    playing: Boolean,
+    buffering: Boolean,
+    smooth: Boolean,
+    position: Long,
+    duration: Long,
+    availability: BooleanArray,
+    hint: String?,
+    onToggleControls: () -> Unit,
+    onTouch: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeekBy: (Long) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onVolume: (Int) -> Unit,
+    onBrightness: (Float) -> Unit,
+    onLock: () -> Unit,
+    onPip: () -> Unit,
+    onFull: () -> Unit,
+    onBack: () -> Unit,
+    onSheet: (Sheet) -> Unit,
+    qualityLabel: String?,
+    speed: Float,
+) {
+    // Gestures work on the physical screen sides, whatever the text direction.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(
+            Modifier.fillMaxSize()
+                .pointerInput(locked) {
+                    detectTapGestures(
+                        onTap = { onToggleControls() },
+                        onDoubleTap = { o -> if (!locked) onSeekBy(if (o.x < size.width / 2) -10_000 else 10_000) },
+                    )
+                }
+                .pointerInput(locked) {
+                    if (locked) return@pointerInput
+                    var right = false
+                    var acc = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { o -> right = o.x > size.width / 2; acc = 0f; onTouch() },
+                        onVerticalDrag = { _, dy ->
+                            acc += -dy
+                            val step = size.height / 16f
+                            if (right) {
+                                while (acc > step) { onVolume(1); acc -= step }
+                                while (acc < -step) { onVolume(-1); acc += step }
+                            } else {
+                                onBrightness(-dy / size.height)
+                            }
+                        },
+                    )
+                }
+        ) {
+            if (buffering) CircularProgressIndicator(Modifier.align(Alignment.Center).size(46.dp), color = Accent, strokeWidth = 3.dp)
+
+            hint?.let {
+                Text(
+                    it, color = Ivory, fontSize = 15.sp,
+                    modifier = Modifier.align(Alignment.Center).padding(bottom = 110.dp)
+                        .background(Color(0xCC000000), RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 6.dp),
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val m = findMagnet(link.trim())
-                if (m == null) error = "ده مش رابط ماجنت صحيح" else onAdd(m)
-            }) { Text("أضف وشغّل") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إغلاق") } },
-    )
+
+            AnimatedVisibility(controls && locked, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.CenterStart)) {
+                IconCircle(Icons.Rounded.Lock, "فك القفل", Modifier.padding(16.dp), onClick = onLock)
+            }
+
+            AnimatedVisibility(controls && !locked, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(listOf(Color(0xB3000000), Color(0x33000000), Color(0x33000000), Color(0xCC000000)))
+                    )
+                ) {
+                    // Top bar
+                    Row(
+                        Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconPlain(Icons.Rounded.KeyboardArrowDown, "رجوع", onClick = onBack)
+                        Text(
+                            title, color = Ivory, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                        )
+                        if (full) {
+                            IconPlain(Icons.Rounded.HighQuality, "الجودة") { onSheet(Sheet.Quality) }
+                            IconPlain(Icons.Rounded.ClosedCaption, "الترجمة") { onSheet(Sheet.Subs) }
+                            IconPlain(Icons.Rounded.Speed, "السرعة") { onSheet(Sheet.Speed) }
+                        }
+                        IconPlain(Icons.Rounded.LockOpen, "قفل الشاشة", onClick = onLock)
+                        IconPlain(Icons.Rounded.PictureInPictureAlt, "صورة جوه صورة", onClick = onPip)
+                    }
+                    // Center
+                    Row(
+                        Modifier.align(Alignment.Center),
+                        horizontalArrangement = Arrangement.spacedBy(if (full) 56.dp else 34.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconPlain(Icons.Rounded.Replay10, "رجوع 10 ثواني", size = 34.dp) { onSeekBy(-10_000) }
+                        Box(
+                            Modifier.size(if (full) 72.dp else 62.dp).clip(CircleShape)
+                                .background(Color(0x66000000)).border(1.5.dp, Accent, CircleShape)
+                                .clickable(onClick = onPlayPause),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                if (playing) "إيقاف مؤقت" else "تشغيل", tint = Accent, modifier = Modifier.size(36.dp),
+                            )
+                        }
+                        IconPlain(Icons.Rounded.Forward10, "تقديم 10 ثواني", size = 34.dp) { onSeekBy(10_000) }
+                    }
+                    // Bottom: time + seek bar + full screen
+                    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${fmtTime(position)} / ${fmtTime(duration)}", color = Ivory, fontSize = 12.sp)
+                            if (qualityLabel != null) Text(
+                                "  " + qualityLabel.substringBefore(" "), color = Accent, fontSize = 12.sp,
+                            )
+                            if (speed != 1f) Text(String.format(Locale.US, "  %.2gx", speed), color = Accent, fontSize = 12.sp)
+                            if (smooth) Text("  سلس", color = Accent, fontSize = 12.sp)
+                            Spacer(Modifier.weight(1f))
+                            IconPlain(if (full) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, "ملء الشاشة", onClick = onFull)
+                        }
+                        SeekBar(position, duration, availability, onSeekTo, onTouch)
+                    }
+                }
+            }
+        }
+    }
 }
 
+@Composable
+private fun SeekBar(position: Long, duration: Long, availability: BooleanArray, onSeekTo: (Long) -> Unit, onTouch: () -> Unit) {
+    var dragFrac by remember { mutableStateOf<Float?>(null) }
+    val frac = dragFrac ?: if (duration > 0) position.toFloat() / duration else 0f
+    Box(
+        Modifier.fillMaxWidth().height(28.dp)
+            .pointerInput(duration) {
+                detectTapGestures { o -> if (duration > 0) onSeekTo((o.x / size.width * duration).toLong()) }
+            }
+            .pointerInput(duration) {
+                detectHorizontalDragGestures(
+                    onDragStart = { o -> dragFrac = (o.x / size.width).coerceIn(0f, 1f); onTouch() },
+                    onHorizontalDrag = { c, _ -> dragFrac = (c.position.x / size.width).coerceIn(0f, 1f); onTouch() },
+                    onDragEnd = { dragFrac?.let { if (duration > 0) onSeekTo((it * duration).toLong()) }; dragFrac = null },
+                    onDragCancel = { dragFrac = null },
+                )
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+            val y = size.height / 2
+            val h = if (dragFrac != null) 6.dp.toPx() else 4.dp.toPx()
+            drawRoundRect(Color(0x40FFFFFF), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h))
+            // Downloaded parts of the torrent
+            if (availability.isNotEmpty()) {
+                val bw = size.width / availability.size
+                availability.forEachIndexed { i, ok ->
+                    if (ok) drawRect(Color(0x80F7EBD8), Offset(i * bw, y - h / 2), Size(bw + 0.5f, h))
+                }
+            }
+            drawRoundRect(Accent, Offset(0f, y - h / 2), Size(size.width * frac, h), CornerRadius(h))
+            drawCircle(Accent, if (dragFrac != null) 9.dp.toPx() else 6.dp.toPx(), Offset(size.width * frac, y))
+        }
+    }
+}
+
+@Composable
+private fun IconPlain(icon: ImageVector, desc: String, size: Dp = 24.dp, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(size + 20.dp)) {
+        Icon(icon, desc, tint = Ivory, modifier = Modifier.size(size))
+    }
+}
+
+@Composable
+private fun IconCircle(icon: ImageVector, desc: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.size(48.dp).clip(CircleShape).background(Color(0x99000000)).border(1.dp, Accent, CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, desc, tint = Accent) }
+}
+
+@Composable
+fun PillButton(icon: ImageVector, text: String, active: Boolean = false, onClick: () -> Unit) {
+    Row(
+        Modifier.height(40.dp).clip(RoundedCornerShape(20.dp))
+            .background(if (active) Accent else Card)
+            .border(1.dp, if (active) Accent else Line, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, null, tint = if (active) OnAccent else Accent, modifier = Modifier.size(18.dp))
+        Text(text, color = if (active) OnAccent else Ivory, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun SheetRow(text: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 12.dp, horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, color = if (selected) Accent else Ivory, fontSize = 16.sp, modifier = Modifier.weight(1f),
+            style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+        if (selected) Icon(Icons.Rounded.Check, null, tint = Accent)
+    }
+}
+
+@Composable
+private fun QualitySheetContent(versions: List<Version>, current: Int, onPick: (Int) -> Unit, onAdd: (String) -> Unit) {
+    var link by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    SectionTitle("الجودة")
+    Spacer(Modifier.height(6.dp))
+    versions.forEachIndexed { i, v -> SheetRow(v.label, selected = i == current) { onPick(i) } }
+    Spacer(Modifier.height(14.dp))
+    Text("أضف نسخة بجودة تانية", fontFamily = Ruqaa, fontSize = 18.sp)
+    Text("حط رابط ماجنت لنفس الفيلم بجودة مختلفة، والفيديو هيكمّل من نفس الدقيقة.", color = Muted, fontSize = 13.sp)
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = link, onValueChange = { link = it; error = null },
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("magnet:?…") },
+        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+        isError = error != null, supportingText = error?.let { { Text(it) } },
+        maxLines = 3, shape = RoundedCornerShape(12.dp),
+    )
+    Spacer(Modifier.height(8.dp))
+    Button(onClick = {
+        val m = findMagnet(link.trim())
+        if (m == null) error = "ده مش رابط ماجنت صحيح" else onAdd(m)
+    }, shape = RoundedCornerShape(12.dp)) { Text("أضف وشغّل") }
+}
 
 @Composable
 private fun OnlineSubsDialog(videoName: String, subsDir: File, onPicked: (File) -> Unit, onDismiss: () -> Unit) {

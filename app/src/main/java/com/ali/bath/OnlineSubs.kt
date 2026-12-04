@@ -14,15 +14,6 @@ import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.zip.ZipInputStream
 
-/** App settings kept on the phone only (never in the public code). */
-object Settings {
-    private fun prefs(c: Context) = c.getSharedPreferences("bath", Context.MODE_PRIVATE)
-    fun subdlKey(c: Context): String = prefs(c).getString("subdl_key", "").orEmpty()
-    fun setSubdlKey(c: Context, key: String) = prefs(c).edit().putString("subdl_key", key.trim()).apply()
-    fun autoSubs(c: Context): Boolean = prefs(c).getBoolean("auto_subs", true)
-    fun setAutoSubs(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_subs", on).apply()
-}
-
 data class OnlineSub(
     val releaseName: String,
     val language: String, // "ar", "en"…
@@ -147,14 +138,40 @@ object OnlineSubs {
         }
     }
 
-    /** Returns a UTF-8 version of a subtitle file (the same file if it already is). */
-    fun normalized(f: File, cacheDir: File): File {
+    /**
+     * Returns a UTF-8 copy of a subtitle file, with its times shifted by [offsetMs]
+     * (positive = subtitles appear later). Returns the same file when nothing changes.
+     */
+    fun normalized(f: File, cacheDir: File, offsetMs: Long = 0): File {
         val bytes = runCatching { f.readBytes() }.getOrNull() ?: return f
         val fixed = toUtf8(bytes)
-        if (fixed === bytes) return f
+        if (fixed === bytes && offsetMs == 0L) return f
+        var text = String(fixed, Charsets.UTF_8)
+        if (offsetMs != 0L) text = shift(text, offsetMs, f.extension.lowercase())
         cacheDir.mkdirs()
-        val out = File(cacheDir, "utf8-" + f.name)
-        if (!out.exists() || out.length() != fixed.size.toLong()) out.writeBytes(fixed)
+        val out = File(cacheDir, "o${offsetMs}-" + f.name)
+        out.writeText(text)
         return out
     }
+
+    private val SRT_TIME = Regex("""(\d{1,2}):(\d{2}):(\d{2})([,.])(\d{3})""")
+    private val ASS_TIME = Regex("""(\d):(\d{2}):(\d{2})\.(\d{2})""")
+
+    private fun shift(text: String, offset: Long, ext: String): String =
+        if (ext == "ass" || ext == "ssa") {
+            text.lineSequence().joinToString("\n") { line ->
+                if (!line.startsWith("Dialogue:")) line
+                else ASS_TIME.replace(line) { m ->
+                    val (h, mi, se, cs) = m.destructured
+                    val ms = ((h.toLong() * 3600 + mi.toLong() * 60 + se.toLong()) * 1000 + cs.toLong() * 10 + offset).coerceAtLeast(0)
+                    String.format(java.util.Locale.US, "%d:%02d:%02d.%02d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000 / 10)
+                }
+            }
+        } else {
+            SRT_TIME.replace(text) { m ->
+                val (h, mi, se, sep, mss) = m.destructured
+                val ms = ((h.toLong() * 3600 + mi.toLong() * 60 + se.toLong()) * 1000 + mss.toLong() + offset).coerceAtLeast(0)
+                String.format(java.util.Locale.US, "%02d:%02d:%02d%s%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, sep, ms % 1000)
+            }
+        }
 }

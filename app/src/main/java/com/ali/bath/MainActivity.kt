@@ -19,18 +19,26 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,19 +47,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.libtorrent4j.TorrentInfo
+import java.util.Calendar
 import java.util.Locale
-
-val Bg = Color(0xFF0B0E14)
-val Card = Color(0xFF151A23)
-val Accent = Color(0xFFFF8A3D)
-val Muted = Color(0xFF8A93A6)
 
 /** Something the user handed us: a magnet link or a .torrent file. */
 sealed interface Input {
@@ -59,9 +62,10 @@ sealed interface Input {
     data class TorrentFile(val uri: Uri) : Input
 }
 
+enum class Tab { Home, Library, Settings }
+
 sealed interface Screen {
-    data object Home : Screen
-    data object Library : Screen
+    data class Main(val tab: Tab) : Screen
     data class Loading(val message: String) : Screen
     data class Pick(val input: Input, val files: List<TorrentFileEntry>) : Screen
     data class Playing(
@@ -81,17 +85,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TorrentEngine.init(applicationContext)
+        Settings.init(applicationContext)
         handleIntent(intent)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                MaterialTheme(
-                    colorScheme = darkColorScheme(
-                        primary = Accent, background = Bg, surface = Card,
-                        onPrimary = Color.Black, onBackground = Color.White, onSurface = Color.White,
-                    )
-                ) {
-                    App(incoming, openLibrary, ::setFullscreen)
-                }
+                BathTheme { App(incoming, openLibrary, ::resetWindow) }
             }
         }
     }
@@ -120,16 +118,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun setFullscreen(on: Boolean) {
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        if (on) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        }
+    /** Back to normal: rotation free, system bars visible. */
+    private fun resetWindow() {
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
     }
 
     override fun onDestroy() {
@@ -148,9 +140,10 @@ private fun versionLabel(f: TorrentFileEntry, all: List<TorrentFileEntry>): Stri
 }
 
 @Composable
-fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolean>, setFullscreen: (Boolean) -> Unit) {
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolean>, resetWindow: () -> Unit) {
+    var screen by remember { mutableStateOf<Screen>(Screen.Main(Tab.Home)) }
     var askClose by remember { mutableStateOf<ActiveStream?>(null) }
+    var lastTab by remember { mutableStateOf(Tab.Home) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val pending by incoming.collectAsState()
@@ -179,11 +172,14 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
             Screen.Playing(PlaySource.Torrent(TorrentEngine.start(info, fileIndex)), versions, current, pos)
         }.getOrElse { Screen.Failed("حصلت مشكلة وهو بيبدأ التشغيل: ${it.message}") }
 
-    /** Versions offered by a torrent: one per video file, best quality first. */
     fun versionsOf(input: Input, files: List<TorrentFileEntry>) =
         files.map { Version(versionLabel(it, files), input, it.index) }
 
     fun open(input: Input) {
+        if (Settings.wifiOnly(context) && Settings.isMetered(context)) {
+            screen = Screen.Failed("انت على بيانات الموبايل، والتحميل مسموح على الواي فاي بس.\nتقدر تغيّر ده من الإعدادات.")
+            return
+        }
         scope.launch {
             screen = Screen.Loading(
                 if (input is Input.Magnet) "بيدوّر على مصادر ويجيب بيانات التورنت…" else "بيقرأ ملف التورنت…"
@@ -194,9 +190,16 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
                 return@launch
             }
             val files = TorrentEngine.videoFiles(info)
+            val versions = versionsOf(input, files)
+            val pref = Settings.qualityPref(context)
             screen = when {
                 files.isEmpty() -> Screen.Failed("التورنت ده مفيهوش ملف فيديو.")
-                files.size == 1 -> play(info, files[0].index, versionsOf(input, files), 0, 0)
+                files.size == 1 -> play(info, files[0].index, versions, 0, 0)
+                pref == "best" -> play(info, files[0].index, versions, 0, 0)
+                pref == "smallest" -> {
+                    val f = files.minBy { it.size }
+                    play(info, f.index, versions, versions.indexOfFirst { it.fileIndex == f.index }, 0)
+                }
                 else -> Screen.Pick(input, files)
             }
         }
@@ -206,7 +209,6 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
         (screen as? Screen.Playing)?.let { p -> (p.source as? PlaySource.Torrent)?.let { TorrentEngine.stopAndWipe(it.stream) } }
     }
 
-    /** Switches to another quality, continuing from [pos]. */
     fun switchTo(versions: List<Version>, index: Int, pos: Long) {
         val v = versions[index]
         stopCurrent()
@@ -226,82 +228,83 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
     fun addVersion(current: Screen.Playing, magnet: String, pos: Long) {
         val input = Input.Magnet(magnet)
         scope.launch {
-            val playing = current
             stopCurrent()
             screen = Screen.Loading("بيجيب النسخة الجديدة…")
             val info = loadInfo(input)
             val files = info?.let { TorrentEngine.videoFiles(it) }.orEmpty()
             if (info == null || files.isEmpty()) {
                 toast("معرفتش أجيب النسخة دي، رجعتلك للنسخة اللي كنت بتتفرج عليها")
-                switchTo(playing.versions, playing.current, pos)
+                switchTo(current.versions, current.current, pos)
                 return@launch
             }
-            val newVersions = (playing.versions + versionsOf(input, files))
+            val newVersions = (current.versions + versionsOf(input, files))
                 .sortedByDescending { qualityRank(qualityOf(it.label)) }
             val idx = newVersions.indexOfFirst { it.input == input && it.fileIndex == files[0].index }
             screen = play(info, files[0].index, newVersions, idx, pos)
         }
     }
 
-    fun goHome(to: Screen = Screen.Home) {
+    fun goMain(tab: Tab = lastTab) {
         stopCurrent()
-        setFullscreen(false)
-        screen = to
+        resetWindow()
+        screen = Screen.Main(tab)
     }
 
-    /** Leaving the player: save if finished, otherwise ask. */
     fun closePlayer(p: Screen.Playing) {
         val src = p.source
-        if (src is PlaySource.Local) {
-            goHome(Screen.Library); return
-        }
+        if (src is PlaySource.Local) { goMain(Tab.Library); return }
         val stream = (src as PlaySource.Torrent).stream
         if (stream.isComplete()) {
-            setFullscreen(false)
+            resetWindow()
             screen = Screen.Loading("بيحفظ الفيديو في مكتبتي…")
             scope.launch {
                 val saved = withContext(Dispatchers.IO) { TorrentEngine.moveToLibrary(stream) }
-                toast(if (saved != null) "اتحفظ في مكتبتي ✅" else "معرفتش أحفظ الفيديو")
-                screen = Screen.Home
+                toast(if (saved != null) "اتحفظ في مكتبتي" else "معرفتش أحفظ الفيديو")
+                screen = Screen.Main(lastTab)
             }
-        } else {
-            askClose = stream
-        }
+        } else askClose = stream
     }
 
     LaunchedEffect(pending) {
         pending?.let {
             incoming.value = null
-            goHome()
+            goMain()
             open(it)
         }
     }
     LaunchedEffect(wantLibrary) {
         if (wantLibrary) {
             openLibrary.value = false
-            goHome(Screen.Library)
+            goMain(Tab.Library)
         }
     }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         when (val s = screen) {
-            Screen.Home -> HomeScreen(onSubmit = ::open, onLibrary = { screen = Screen.Library })
-            Screen.Library -> {
-                BackHandler { screen = Screen.Home }
-                LibraryScreen(
-                    onBack = { screen = Screen.Home },
-                    onPlay = { item ->
-                        screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0)
-                    },
-                )
+            is Screen.Main -> {
+                lastTab = s.tab
+                if (s.tab != Tab.Home) BackHandler { screen = Screen.Main(Tab.Home) }
+                MainScaffold(tab = s.tab, onTab = { screen = Screen.Main(it) }) {
+                    when (s.tab) {
+                        Tab.Home -> HomeScreen(
+                            onSubmit = ::open,
+                            onLibrary = { screen = Screen.Main(Tab.Library) },
+                            onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
+                        )
+                        Tab.Library -> LibraryScreen(
+                            onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
+                        )
+                        Tab.Settings -> SettingsScreen()
+                    }
+                }
             }
             is Screen.Loading -> {
-                BackHandler { goHome() }
-                LoadingScreen(s.message)
+                BackHandler { goMain() }
+                LoadingScreen(s.message) { goMain() }
             }
             is Screen.Pick -> {
-                BackHandler { goHome() }
-                PickScreen(s.files) { file ->
+                BackHandler { goMain() }
+                PickScreen(s.files, onBack = { goMain() }) { file ->
                     val info = infoCache[s.input] ?: return@PickScreen
                     val versions = versionsOf(s.input, s.files)
                     screen = play(info, file.index, versions, versions.indexOfFirst { it.fileIndex == file.index }, 0)
@@ -309,7 +312,6 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
             }
             is Screen.Playing -> {
                 BackHandler { closePlayer(s) }
-                LaunchedEffect(Unit) { (context as? android.app.Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
                 key(s) {
                     PlayerScreen(
                         source = s.source,
@@ -320,16 +322,17 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
                         onAddVersion = { m, pos -> addVersion(s, m, pos) },
                         onError = {
                             stopCurrent()
-                            setFullscreen(false)
+                            resetWindow()
                             screen = Screen.Failed(it)
                         },
+                        onBack = { closePlayer(s) },
                         pausedByDialog = askClose != null,
                     )
                 }
             }
             is Screen.Failed -> {
-                BackHandler { goHome() }
-                FailedScreen(s.message) { goHome() }
+                BackHandler { goMain() }
+                FailedScreen(s.message) { goMain() }
             }
         }
     }
@@ -338,228 +341,304 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
         val pct = ((stream.status()?.progress() ?: 0f) * 100).toInt()
         AlertDialog(
             onDismissRequest = { askClose = null },
-            title = { Text("الفيديو لسه مكملش ($pct٪)") },
+            containerColor = Bg,
+            title = { Text("الفيديو لسه مكملش ($pct٪)", fontFamily = Ruqaa) },
             text = { Text("تحب تكمّل تحميله في الخلفية وتحفظه في «مكتبتي»؟ هيكمّل حتى لو قفلت التطبيق، وهيوصلك إشعار لما يخلص.") },
             confirmButton = {
-                TextButton(onClick = {
+                Button(onClick = {
                     askClose = null
                     if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                     TorrentEngine.sendToBackground(stream)
                     DownloadService.start(context)
-                    setFullscreen(false)
-                    screen = Screen.Home
+                    resetWindow()
+                    screen = Screen.Main(lastTab)
                     toast("بيكمّل التحميل في الخلفية — هتلاقيه في مكتبتي")
-                }) { Text("كمّل واحفظ") }
+                }, shape = RoundedCornerShape(12.dp)) { Text("كمّل واحفظ") }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = { askClose = null }) { Text("رجوع للفيديو") }
-                    TextButton(onClick = {
-                        askClose = null
-                        goHome()
-                    }) { Text("امسحه", color = Color(0xFFFF6B6B)) }
+                    TextButton(onClick = { askClose = null; goMain() }) { Text("امسحه", color = Danger) }
                 }
             },
         )
+    }
+}
+
+// ───────────────────────── Navigation shell ─────────────────────────
+
+@Composable
+fun MainScaffold(tab: Tab, onTab: (Tab) -> Unit, content: @Composable () -> Unit) {
+    val items = listOf(
+        Triple(Tab.Home, Icons.Rounded.Home, "الرئيسية"),
+        Triple(Tab.Library, Icons.Rounded.VideoLibrary, "مكتبتي"),
+        Triple(Tab.Settings, Icons.Rounded.Settings, "الإعدادات"),
+    )
+    if (isWide()) {
+        Row(Modifier.fillMaxSize().systemBarsPadding()) {
+            NavigationRail(containerColor = Card, header = { Spacer(Modifier.height(12.dp)); Emblem(44.dp) }) {
+                Spacer(Modifier.height(24.dp))
+                items.forEach { (t, ic, label) ->
+                    NavigationRailItem(
+                        selected = t == tab, onClick = { onTab(t) },
+                        icon = { Icon(ic, null) }, label = { Text(label) },
+                        colors = NavigationRailItemDefaults.colors(
+                            selectedIconColor = OnAccent, selectedTextColor = Accent, indicatorColor = Accent,
+                            unselectedIconColor = Muted, unselectedTextColor = Muted,
+                        ),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+        }
+    } else {
+        Scaffold(
+            containerColor = Bg,
+            bottomBar = {
+                NavigationBar(containerColor = Card) {
+                    items.forEach { (t, ic, label) ->
+                        NavigationBarItem(
+                            selected = t == tab, onClick = { onTab(t) },
+                            icon = { Icon(ic, null) }, label = { Text(label) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = OnAccent, selectedTextColor = Accent, indicatorColor = Accent,
+                                unselectedIconColor = Muted, unselectedTextColor = Muted,
+                            ),
+                        )
+                    }
+                }
+            },
+        ) { pad -> Box(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad)) { content() } }
     }
 }
 
 // ───────────────────────── Home ─────────────────────────
 
+private fun greeting(): String {
+    val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    return if (h in 5..11) "صباح الخير" else "مساء الخير"
+}
+
 @Composable
-fun HomeScreen(onSubmit: (Input) -> Unit, onLibrary: () -> Unit) {
+fun HomeScreen(onSubmit: (Input) -> Unit, onLibrary: () -> Unit, onPlay: (LibraryItem) -> Unit) {
     val context = LocalContext.current
     var link by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val bg by TorrentEngine.background.collectAsState()
-    var showSettings by remember { mutableStateOf(false) }
+    var items by remember { mutableStateOf(Library.items()) }
+    LaunchedEffect(Unit) { while (true) { delay(3000); items = Library.items() } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { onSubmit(Input.TorrentFile(it)) }
     }
-    if (showSettings) SettingsDialog { showSettings = false }
+    val tablet = isTablet()
 
-    Column(
-        Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier.size(84.dp).background(
-                Brush.linearGradient(listOf(Accent, Color(0xFFFF5E62))), RoundedCornerShape(26.dp)
-            ),
-            contentAlignment = Alignment.Center,
-        ) { Text("▶", fontSize = 36.sp, color = Color.White) }
-        Spacer(Modifier.height(18.dp))
-        Text("بث", fontSize = 34.sp, fontWeight = FontWeight.Bold)
-        Text("اتفرّج على التورنت على طول من غير ما يتحفظ", color = Muted, fontSize = 15.sp, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(32.dp))
-
-        OutlinedTextField(
-            value = link,
-            onValueChange = { link = it; error = null },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("حط رابط الماجنت هنا (magnet:?…)", color = Muted) },
-            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
-            maxLines = 3,
-            shape = RoundedCornerShape(16.dp),
-            isError = error != null,
-            supportingText = error?.let { { Text(it) } },
-        )
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = {
+    Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.widthIn(max = 620.dp).fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
+                .padding(horizontal = 22.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(greeting(), color = Muted, fontSize = 14.sp)
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Emblem(if (tablet) 96.dp else 78.dp)
+                Text("بث", fontFamily = Ruqaa, fontSize = if (tablet) 60.sp else 50.sp, color = Accent, lineHeight = 64.sp)
+                Ornament()
+                Text("اتفرّج على طول… من غير ما يتحفظ", color = Muted, fontSize = 15.sp)
+            }
+            OutlinedTextField(
+                value = link,
+                onValueChange = { link = it; error = null },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("رابط الماجنت") },
+                placeholder = { Text("magnet:?xt=urn:btih:…", color = Muted) },
+                textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr, fontSize = 14.sp),
+                maxLines = 3,
+                shape = RoundedCornerShape(12.dp),
+                isError = error != null,
+                supportingText = error?.let { { Text(it) } },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Accent, unfocusedBorderColor = Line,
+                    focusedContainerColor = Card, unfocusedContainerColor = Card,
+                ),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlineAction(Icons.Rounded.ContentPaste, "لصق", Modifier.weight(1f)) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                     link = findMagnet(text) ?: text
                     error = null
+                }
+                OutlineAction(Icons.Rounded.FileOpen, "ملف تورنت", Modifier.weight(1f)) {
+                    picker.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*"))
+                }
+            }
+            Button(
+                onClick = {
+                    val magnet = findMagnet(link.trim())
+                    if (magnet == null) error = "ده مش رابط ماجنت صحيح" else onSubmit(Input.Magnet(magnet))
                 },
-                modifier = Modifier.weight(1f).height(52.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) { Text("📋  لصق") }
-            OutlinedButton(
-                onClick = { picker.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*")) },
-                modifier = Modifier.weight(1f).height(52.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) { Text("📂  ملف تورنت") }
-        }
-        Spacer(Modifier.height(14.dp))
-        Button(
-            onClick = {
-                val magnet = findMagnet(link.trim())
-                if (magnet == null) error = "ده مش رابط ماجنت صحيح" else onSubmit(Input.Magnet(magnet))
-            },
-            modifier = Modifier.fillMaxWidth().height(58.dp),
-            shape = RoundedCornerShape(16.dp),
-        ) { Text("شغّل ▶", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                modifier = Modifier.fillMaxWidth().height(58.dp),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("شغّل", fontFamily = Ruqaa, fontSize = 22.sp)
+                Spacer(Modifier.width(10.dp))
+                Icon(Icons.Rounded.PlayArrow, null)
+            }
 
-        Spacer(Modifier.height(12.dp))
-        OutlinedButton(
-            onClick = onLibrary,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = RoundedCornerShape(14.dp),
-        ) {
-            Text(if (bg.isEmpty()) "📚  مكتبتي" else "📚  مكتبتي  •  ${bg.size} بيتحمّل")
-        }
-        TextButton(onClick = { showSettings = true }) { Text("⚙  الإعدادات", color = Muted) }
+            if (bg.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Card).border(1.dp, Line, RoundedCornerShape(12.dp))
+                        .clickable(onClick = onLibrary).padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Download, null, tint = Accent)
+                    Spacer(Modifier.width(10.dp))
+                    Text("${bg.size} فيديو بيكمّل تحميل في الخلفية", modifier = Modifier.weight(1f))
+                    Icon(Icons.Rounded.ChevronLeft, null, tint = Muted)
+                }
+            }
 
-        Spacer(Modifier.height(24.dp))
-        Text(
-            "🔒 اللي بتتفرج عليه بيتمسح أول ما تقفله — إلا لو اخترت تحفظه في مكتبتي.",
-            color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center,
-        )
+            if (items.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("كمّل المشاهدة", Modifier.weight(1f))
+                    TextButton(onClick = onLibrary) { Text("مكتبتي", color = Accent) }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(items.take(12), key = { it.folder.absolutePath }) { item ->
+                        val k = videoKey(item.video.name, item.size)
+                        val dur = Settings.duration(context, k)
+                        val pos = Settings.position(context, k)
+                        PosterTile(
+                            item.title,
+                            Modifier.width(if (tablet) 150.dp else 120.dp).aspectRatio(2f / 3f).clickable { onPlay(item) },
+                            progress = if (dur > 0) pos.toFloat() / dur else null,
+                        )
+                    }
+                }
+            }
+            Text(
+                "اللي بتتفرج عليه بيتمسح أول ما تقفله، إلا لو اخترت تحفظه في مكتبتي.",
+                color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
 @Composable
-fun SettingsDialog(onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    var key by remember { mutableStateOf(Settings.subdlKey(context)) }
-    var auto by remember { mutableStateOf(Settings.autoSubs(context)) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("الإعدادات") },
-        text = {
-            Column {
-                Text("مفتاح SubDL (لجلب الترجمة من النت)", fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = key, onValueChange = { key = it }, singleLine = true,
-                    placeholder = { Text("subdl_…") },
-                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
-                )
-                Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("جيب ترجمة عربي تلقائي")
-                        Text("لو الفيديو مفيهوش ترجمة عربي، هيدوّر وينزّل الأنسب لوحده", color = Muted, fontSize = 12.sp)
-                    }
-                    Switch(checked = auto, onCheckedChange = { auto = it })
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                Settings.setSubdlKey(context, key)
-                Settings.setAutoSubs(context, auto)
-                onDismiss()
-            }) { Text("حفظ") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
-    )
+private fun OutlineAction(icon: ImageVector, text: String, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(50.dp).clip(RoundedCornerShape(12.dp)).background(Card).border(1.dp, Line, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = Accent, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(text, fontSize = 15.sp)
+    }
 }
 
 // ───────────────────────── Library ─────────────────────────
 
 @Composable
-fun LibraryScreen(onBack: () -> Unit, onPlay: (LibraryItem) -> Unit) {
+fun LibraryScreen(onPlay: (LibraryItem) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf(Library.items()) }
     val bg by TorrentEngine.background.collectAsState()
     var tick by remember { mutableIntStateOf(0) }
+    var menuFor by remember { mutableStateOf<LibraryItem?>(null) }
     var saveFor by remember { mutableStateOf<LibraryItem?>(null) }
     var deleteFor by remember { mutableStateOf<LibraryItem?>(null) }
     var exporting by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var used by remember { mutableLongStateOf(0L) }
+    var free by remember { mutableLongStateOf(0L) }
 
-    // Refresh progress of background downloads and pick up newly finished ones.
     LaunchedEffect(Unit) {
         while (true) {
-            delay(1500)
-            tick++
+            used = withContext(Dispatchers.IO) { TorrentEngine.libraryBytes() }
+            free = context.filesDir.usableSpace
             items = Library.items()
+            tick++
+            delay(1500)
         }
     }
 
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(20.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("→", fontSize = 26.sp, modifier = Modifier.clickable(onClick = onBack).padding(end = 12.dp))
-            Text("مكتبتي", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(16.dp))
-
-        if (bg.isEmpty() && items.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    "مكتبتك فاضية.\nأي فيديو تكمّله للآخر أو تختار تكمّل تحميله هيتحفظ هنا.",
-                    color = Muted, textAlign = TextAlign.Center,
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(if (isTablet()) 170.dp else 150.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("مكتبتي", fontFamily = Ruqaa, fontSize = 36.sp, color = Accent)
+                Row(Modifier.fillMaxWidth()) {
+                    Text("المساحة المستخدمة", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("${formatSize(used)} • فاضي ${formatSize(free)}", color = Muted, fontSize = 13.sp)
+                }
+                LinearProgressIndicator(
+                    progress = { if (used + free > 0) used.toFloat() / (used + free) else 0f },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    color = Accent, trackColor = Card2,
                 )
             }
-            return@Column
         }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(bg, key = { "bg-" + it.stream.handle.hashCode() }) { job ->
-                key(tick) {
-                    val p = ((job.stream.status()?.progress() ?: 0f) * 100).toInt()
-                    val speed = job.stream.status()?.downloadRate()?.toLong() ?: 0
-                    RowCard {
-                        Column(Modifier.weight(1f)) {
-                            Text(job.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
-                            Spacer(Modifier.height(6.dp))
-                            LinearProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth())
-                            Text("بيتحمّل $p٪ • ${formatSpeed(speed)}", color = Muted, fontSize = 13.sp)
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        TextButton(onClick = { TorrentEngine.cancelBackground(job) }) { Text("إلغاء", color = Color(0xFFFF6B6B)) }
+        items(bg, key = { "bg-" + it.stream.handle.hashCode() }, span = { GridItemSpan(maxLineSpan) }) { job ->
+            key(tick) {
+                val st = job.stream.status()
+                val p = ((st?.progress() ?: 0f) * 100).toInt()
+                Column(
+                    Modifier.fillMaxWidth().background(Card, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(job.title, fontFamily = Ruqaa, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f), style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                        TextButton(onClick = { TorrentEngine.cancelBackground(job) }) { Text("إلغاء", color = Accent) }
                     }
+                    LinearProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)), color = Accent, trackColor = Card2)
+                    Text("بيكمّل في الخلفية • $p٪ • ${formatSpeed(st?.downloadRate()?.toLong() ?: 0)}", color = Muted, fontSize = 12.sp)
                 }
             }
-            items(items, key = { it.folder.absolutePath }) { item ->
-                RowCard {
-                    Text("▶", color = Accent, fontSize = 22.sp, modifier = Modifier.clickable { onPlay(item) }.padding(end = 12.dp))
-                    Column(Modifier.weight(1f).clickable { onPlay(item) }) {
-                        Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
-                        Text(
-                            formatSize(item.size) + (if (item.subtitles.isNotEmpty()) " • فيه ترجمة" else ""),
-                            color = Muted, fontSize = 13.sp,
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        TextButton(onClick = { saveFor = item }) { Text("💾 احفظ على الموبايل", fontSize = 13.sp) }
-                        TextButton(onClick = { deleteFor = item }) { Text("🗑 امسح", fontSize = 13.sp, color = Color(0xFFFF6B6B)) }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Ornament() } }
+        if (items.isEmpty() && bg.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    "مكتبتك فاضية.\nأي فيديو تكمّله للآخر أو تختار تكمّل تحميله هيتحفظ هنا.",
+                    color = Muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp),
+                )
+            }
+        }
+        items(items, key = { it.folder.absolutePath }) { item ->
+            val k = videoKey(item.video.name, item.size)
+            val dur = Settings.duration(context, k)
+            val pos = Settings.position(context, k)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PosterTile(
+                    item.title, Modifier.fillMaxWidth().aspectRatio(2f / 3f).clickable { onPlay(item) },
+                    progress = if (dur > 0) pos.toFloat() / dur else null,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        formatSize(item.size) + if (item.subtitles.isNotEmpty()) " • مترجم" else "",
+                        color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                    )
+                    Box {
+                        IconButton(onClick = { menuFor = item }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.MoreVert, "خيارات", tint = Muted)
+                        }
+                        DropdownMenu(expanded = menuFor == item, onDismissRequest = { menuFor = null }, containerColor = Card) {
+                            DropdownMenuItem(text = { Text("شغّل") }, leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = Accent) },
+                                onClick = { menuFor = null; onPlay(item) })
+                            DropdownMenuItem(text = { Text("احفظ على الموبايل") }, leadingIcon = { Icon(Icons.Rounded.SaveAlt, null, tint = Accent) },
+                                onClick = { menuFor = null; saveFor = item })
+                            DropdownMenuItem(text = { Text("امسح", color = Danger) }, leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = Danger) },
+                                onClick = { menuFor = null; deleteFor = item })
+                        }
                     }
                 }
             }
@@ -569,7 +648,8 @@ fun LibraryScreen(onBack: () -> Unit, onPlay: (LibraryItem) -> Unit) {
     saveFor?.let { item ->
         AlertDialog(
             onDismissRequest = { saveFor = null },
-            title = { Text("احفظ على الموبايل") },
+            containerColor = Bg,
+            title = { Text("احفظ على الموبايل", fontFamily = Ruqaa) },
             text = {
                 Column {
                     Text("هيتحفظ في الاستوديو في فولدر Movies/بث. اختار الجودة:", color = Muted)
@@ -585,11 +665,7 @@ fun LibraryScreen(onBack: () -> Unit, onPlay: (LibraryItem) -> Unit) {
                             scope.launch {
                                 val ok = Library.saveToPhone(context, item, h) { p -> exporting = item.title to p }
                                 exporting = null
-                                Toast.makeText(
-                                    context,
-                                    if (ok) "اتحفظ في الاستوديو (Movies/بث) ✅" else "معرفتش أحفظه على الموبايل",
-                                    Toast.LENGTH_LONG,
-                                ).show()
+                                Toast.makeText(context, if (ok) "اتحفظ في الاستوديو (Movies/بث)" else "معرفتش أحفظه على الموبايل", Toast.LENGTH_LONG).show()
                             }
                         }) { Text(label) }
                     }
@@ -599,31 +675,27 @@ fun LibraryScreen(onBack: () -> Unit, onPlay: (LibraryItem) -> Unit) {
             dismissButton = { TextButton(onClick = { saveFor = null }) { Text("إلغاء") } },
         )
     }
-
     deleteFor?.let { item ->
         AlertDialog(
             onDismissRequest = { deleteFor = null },
-            title = { Text("تمسح الفيديو ده؟") },
+            containerColor = Bg,
+            title = { Text("تمسح الفيديو ده؟", fontFamily = Ruqaa) },
             text = { Text(item.title) },
-            confirmButton = {
-                TextButton(onClick = {
-                    Library.delete(item); deleteFor = null; items = Library.items()
-                }) { Text("امسح", color = Color(0xFFFF6B6B)) }
-            },
+            confirmButton = { TextButton(onClick = { Library.delete(item); deleteFor = null; items = Library.items() }) { Text("امسح", color = Danger) } },
             dismissButton = { TextButton(onClick = { deleteFor = null }) { Text("لا") } },
         )
     }
-
     exporting?.let { (title, p) ->
         AlertDialog(
             onDismissRequest = {},
-            title = { Text("بيحفظ على الموبايل…") },
+            containerColor = Bg,
+            title = { Text("بيحفظ على الموبايل…", fontFamily = Ruqaa) },
             text = {
                 Column {
                     Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(10.dp))
-                    if (p > 0) LinearProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth())
-                    else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    if (p > 0) LinearProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth(), color = Accent)
+                    else LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent)
                     if (p > 0) Text("$p٪", color = Muted)
                 }
             },
@@ -632,32 +704,206 @@ fun LibraryScreen(onBack: () -> Unit, onPlay: (LibraryItem) -> Unit) {
     }
 }
 
+// ───────────────────────── Settings ─────────────────────────
+
 @Composable
-private fun RowCard(content: @Composable RowScope.() -> Unit) {
-    Row(
-        Modifier.fillMaxWidth()
-            .background(Card, RoundedCornerShape(14.dp))
-            .border(1.dp, Color(0xFF232A36), RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        content = content,
-    )
+fun SettingsScreen() {
+    val context = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    fun changed() { tick++ }
+    var editKey by remember { mutableStateOf(false) }
+    var cacheSize by remember { mutableLongStateOf(0L) }
+    var libSize by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(tick) {
+        withContext(Dispatchers.IO) { cacheSize = TorrentEngine.cacheBytes(); libSize = TorrentEngine.libraryBytes() }
+    }
+
+    Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+        key(tick) {
+            Column(
+                Modifier.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("الإعدادات", fontFamily = Ruqaa, fontSize = 36.sp, color = Accent)
+
+                SettingsGroup("التشغيل", Icons.Rounded.PlayCircle) {
+                    ChoiceRow(
+                        "لو التورنت فيه أكتر من جودة",
+                        listOf("ask" to "اسألني", "best" to "أعلى جودة", "smallest" to "أقل حجم"),
+                        Settings.qualityPref(context),
+                    ) { Settings.setQualityPref(context, it); changed() }
+                    ChoiceRow(
+                        "سرعة التشغيل الافتراضية",
+                        listOf("0.75" to "0.75x", "1.0" to "1x", "1.25" to "1.25x", "1.5" to "1.5x"),
+                        Settings.defaultSpeed(context).toString(),
+                    ) { Settings.setDefaultSpeed(context, it.toFloat()); changed() }
+                    SwitchRow("الوضع السلس دايماً", "يحمّل جزء أكبر قبل ما يشغّل عشان التقطيع يقل", Settings.smoothDefault(context)) {
+                        Settings.setSmoothDefault(context, it); changed()
+                    }
+                    SwitchRow("كمّل من آخر دقيقة وقفت عندها", null, Settings.resume(context)) {
+                        Settings.setResume(context, it); changed()
+                    }
+                }
+
+                SettingsGroup("الترجمة", Icons.Rounded.ClosedCaption) {
+                    ChoiceRow(
+                        "لغة الترجمة المفضّلة",
+                        listOf("ar" to "عربي", "en" to "إنجليزي", "off" to "من غير ترجمة"),
+                        Settings.subLang(context),
+                    ) { Settings.setSubLang(context, it); changed() }
+                    ChoiceRow(
+                        "حجم الخط",
+                        listOf("0.85" to "صغير", "1.0" to "عادي", "1.3" to "كبير", "1.6" to "كبير جداً"),
+                        Settings.subScale(context).toString(),
+                    ) { Settings.setSubScale(context, it.toFloat()); changed() }
+                    ChoiceRow(
+                        "لون الخط",
+                        listOf("white" to "أبيض", "yellow" to "أصفر"),
+                        Settings.subColor(context),
+                    ) { Settings.setSubColor(context, it); changed() }
+                    SwitchRow("خلفية غامقة ورا الترجمة", "بتخليها أوضح فوق المشاهد الفاتحة", Settings.subBackground(context)) {
+                        Settings.setSubBackground(context, it); changed()
+                    }
+                    SwitchRow("جيب ترجمة من النت تلقائي", "لو الفيديو مفيهوش ترجمة باللغة المفضّلة", Settings.autoSubs(context)) {
+                        Settings.setAutoSubs(context, it); changed()
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("مفتاح SubDL")
+                            Text(if (Settings.subdlKey(context).isBlank()) "مش متحط" else "متحط ✓", color = Muted, fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { editKey = true }) { Text("تعديل", color = Accent) }
+                    }
+                }
+
+                SettingsGroup("التحميل", Icons.Rounded.Download) {
+                    ChoiceRow(
+                        "أقصى سرعة تحميل",
+                        listOf("0" to "من غير حد", "500" to "500 ك.ب/ث", "1024" to "1 م.ب/ث", "3072" to "3 م.ب/ث"),
+                        Settings.rateLimitKb(context).toString(),
+                    ) {
+                        Settings.setRateLimitKb(context, it.toInt()); TorrentEngine.applyRateLimit(it.toInt()); changed()
+                    }
+                    SwitchRow("حمّل على الواي فاي بس", "عشان ميسحبش من باقة الموبايل", Settings.wifiOnly(context)) {
+                        Settings.setWifiOnly(context, it); changed()
+                    }
+                }
+
+                SettingsGroup("التخزين", Icons.Rounded.Storage) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("مكتبتي")
+                            Text(formatSize(libSize), color = Muted, fontSize = 12.sp)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("الملفات المؤقتة")
+                            Text(formatSize(cacheSize), color = Muted, fontSize = 12.sp)
+                        }
+                        TextButton(onClick = {
+                            TorrentEngine.wipeAllUnfinished()
+                            java.io.File(context.cacheDir, "subs-utf8").deleteRecursively()
+                            changed()
+                            Toast.makeText(context, "اتمسحت الملفات المؤقتة", Toast.LENGTH_SHORT).show()
+                        }) { Text("امسحها", color = Accent) }
+                    }
+                }
+
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Ornament() }
+                Text("بث • نسخة ${appVersion(context)}", color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+
+    if (editKey) {
+        var key by remember { mutableStateOf(Settings.subdlKey(context)) }
+        AlertDialog(
+            onDismissRequest = { editKey = false },
+            containerColor = Bg,
+            title = { Text("مفتاح SubDL", fontFamily = Ruqaa) },
+            text = {
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it }, singleLine = true,
+                    placeholder = { Text("subdl_…") },
+                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                )
+            },
+            confirmButton = { TextButton(onClick = { Settings.setSubdlKey(context, key); editKey = false; changed() }) { Text("حفظ", color = Accent) } },
+            dismissButton = { TextButton(onClick = { editKey = false }) { Text("إلغاء") } },
+        )
+    }
+}
+
+private fun appVersion(c: Context): String =
+    runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() ?: ""
+
+@Composable
+private fun SettingsGroup(title: String, icon: ImageVector, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(Card, RoundedCornerShape(14.dp)).border(1.dp, Line, RoundedCornerShape(14.dp)).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = Accent)
+            Spacer(Modifier.width(8.dp))
+            Text(title, fontFamily = Ruqaa, fontSize = 21.sp, color = Accent)
+        }
+        content()
+    }
+}
+
+@kotlin.OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChoiceRow(title: String, options: List<Pair<String, String>>, selected: String, onPick: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (value, label) ->
+                val on = value == selected || (value.toFloatOrNull() != null && value.toFloatOrNull() == selected.toFloatOrNull())
+                Text(
+                    label, color = if (on) OnAccent else Ivory, fontSize = 14.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) Accent else Card2)
+                        .border(1.dp, if (on) Accent else Line, RoundedCornerShape(18.dp))
+                        .clickable { onPick(value) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, sub: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            if (sub != null) Text(sub, color = Muted, fontSize = 12.sp)
+        }
+        Switch(
+            checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = OnAccent, checkedTrackColor = Accent, uncheckedTrackColor = Card2, uncheckedBorderColor = Line),
+        )
+    }
 }
 
 // ───────────────────────── Loading / errors / file picker ─────────────────────────
 
 @Composable
-fun LoadingScreen(message: String) {
+fun LoadingScreen(message: String, onCancel: () -> Unit) {
     Column(
         Modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Emblem(70.dp)
+        Spacer(Modifier.height(22.dp))
         CircularProgressIndicator(color = Accent)
         Spacer(Modifier.height(20.dp))
-        Text(message, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(8.dp))
+        Text(message, textAlign = TextAlign.Center, fontSize = 17.sp)
+        Spacer(Modifier.height(6.dp))
         Text("ممكن ياخد لحد دقيقة حسب عدد الناس اللي بتشاركه", color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(20.dp))
+        TextButton(onClick = onCancel) { Text("إلغاء", color = Accent) }
     }
 }
 
@@ -668,42 +914,42 @@ fun FailedScreen(message: String, onBack: () -> Unit) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("⚠️", fontSize = 42.sp)
-        Spacer(Modifier.height(12.dp))
-        Text(message, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(20.dp))
-        Button(onClick = onBack, shape = RoundedCornerShape(14.dp)) { Text("رجوع") }
+        Icon(Icons.Rounded.ErrorOutline, null, tint = Accent, modifier = Modifier.size(54.dp))
+        Spacer(Modifier.height(14.dp))
+        Text(message, textAlign = TextAlign.Center, fontSize = 16.sp)
+        Spacer(Modifier.height(22.dp))
+        Button(onClick = onBack, shape = RoundedCornerShape(12.dp)) { Text("رجوع") }
     }
 }
 
 @Composable
-fun PickScreen(files: List<TorrentFileEntry>, onPick: (TorrentFileEntry) -> Unit) {
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(20.dp)) {
-        Text("اختار الفيديو", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text("التورنت فيه أكتر من فيديو — مترتبين من أعلى جودة", color = Muted)
-        Spacer(Modifier.height(16.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(files) { f ->
-                Row(
-                    Modifier.fillMaxWidth()
-                        .background(Card, RoundedCornerShape(14.dp))
-                        .border(1.dp, Color(0xFF232A36), RoundedCornerShape(14.dp))
-                        .clickable { onPick(f) }
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        f.quality ?: "▶",
-                        color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.background(Accent, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
+fun PickScreen(files: List<TorrentFileEntry>, onBack: () -> Unit, onPick: (TorrentFileEntry) -> Unit) {
+    Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.Rounded.ChevronRight, "رجوع", tint = Ivory) }
+                Text("اختار الفيديو", fontFamily = Ruqaa, fontSize = 28.sp, color = Accent)
+            }
+            Text("التورنت فيه أكتر من فيديو — مترتبين من أعلى جودة", color = Muted)
+            Spacer(Modifier.height(16.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(files) { f ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Card)
+                            .border(1.dp, Line, RoundedCornerShape(12.dp)).clickable { onPick(f) }.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            f.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                            f.quality ?: "فيديو", color = OnAccent, fontSize = 12.sp,
+                            modifier = Modifier.background(Accent, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
                         )
-                        Text(formatSize(f.size), color = Muted, fontSize = 13.sp)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(f.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                            Text(formatSize(f.size), color = Muted, fontSize = 13.sp)
+                        }
+                        Icon(Icons.Rounded.PlayCircle, null, tint = Accent)
                     }
                 }
             }

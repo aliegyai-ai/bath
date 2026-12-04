@@ -85,6 +85,17 @@ jobs:
             adb shell input keyevent KEYCODE_BACK || true
             sleep 4
             adb shell screencap -p /sdcard/close.png || true; adb pull /sdcard/close.png close.png || true
+            adb shell wm size 2560x1600 || true
+            adb shell wm density 320 || true
+            sleep 3
+            adb shell am start -n com.ali.bath/.MainActivity || true
+            sleep 6
+            adb shell screencap -p /sdcard/tablet_home.png || true; adb pull /sdcard/tablet_home.png tablet_home.png || true
+            adb shell "am start -a android.intent.action.VIEW -p com.ali.bath -d 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10'" || true
+            sleep 30
+            adb shell screencap -p /sdcard/tablet_player.png || true; adb pull /sdcard/tablet_player.png tablet_player.png || true
+            adb shell wm size reset || true
+            adb shell wm density reset || true
             adb logcat -d > logcat.txt
             adb shell pidof com.ali.bath > pid.txt || true
 
