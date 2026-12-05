@@ -86,6 +86,10 @@ sealed interface Screen {
 
 class MainActivity : ComponentActivity() {
 
+    private val incoming = MutableStateFlow<Input?>(null)
+    private val openLibrary = MutableStateFlow(false)
+    private val openDownloads = MutableStateFlow(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TorrentEngine.init(applicationContext)
