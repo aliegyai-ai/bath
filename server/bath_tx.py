@@ -124,8 +124,8 @@ class Handler(BaseHTTPRequestHandler):
         cmd += [
             "-i", stream_url(h, i),
             "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
-            "-vf", f"scale=-2:'min({height},ih)':flags=bicubic,format=yuv420p",
-            "-c:v", "libx264", "-preset", "veryfast", "-tune", "fastdecode",
+            "-vf", f"scale=-2:'min({height},ih)':flags=fast_bilinear,format=yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode",
             "-crf", str(crf), "-maxrate", maxrate, "-bufsize", str(int(maxrate[:-1]) * 2) + "k",
             "-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
             "-threads", THREADS,
@@ -140,6 +140,22 @@ class Handler(BaseHTTPRequestHandler):
             _active[key] = proc
         if old and old.poll() is None:
             old.kill()
+        if old:
+            threading.Thread(target=old.wait, daemon=True).start()   # reap → no zombies
+        # Watchdog: if the phone hangs up while ffmpeg is still waiting for torrent data,
+        # we would never notice (no write happens), so poll the socket and kill ffmpeg.
+        def watchdog(sock=self.connection):
+            import select, socket as _s
+            while proc.poll() is None:
+                try:
+                    r, _, _ = select.select([sock], [], [], 2)
+                    if r and not sock.recv(1, _s.MSG_PEEK):
+                        proc.kill()
+                        break
+                except Exception:
+                    proc.kill()
+                    break
+        threading.Thread(target=watchdog, daemon=True).start()
         self.send_response(200)
         self.send_header("Content-Type", "video/mp2t")
         self.send_header("Cache-Control", "no-store")
@@ -156,6 +172,10 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if proc.poll() is None:
                 proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
             with _lock:
                 if _active.get(key) is proc:
                     del _active[key]

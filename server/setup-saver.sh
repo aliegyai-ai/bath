@@ -35,7 +35,7 @@ Wants=torrserver.service
 ExecStart=/usr/bin/python3 /opt/bath-tx/bath_tx.py
 Restart=always
 RestartSec=3
-Nice=5
+Nice=-5
 
 [Install]
 WantedBy=multi-user.target
@@ -60,7 +60,7 @@ green "تمام"
 step "4) قياس سرعة المعالج"
 CORES=$(nproc)
 SPEED=$(ffmpeg -hide_banner -f lavfi -i testsrc2=size=1920x1080:rate=24 -t 20 \
-  -vf scale=-2:480 -c:v libx264 -preset veryfast -crf 30 -f null - 2>&1 | grep -oE 'speed=[ ]*[0-9.]+x' | tail -1 | grep -oE '[0-9.]+')
+  -vf scale=-2:480 -c:v libx264 -preset ultrafast -crf 30 -f null - 2>&1 | grep -oE 'speed=[ ]*[0-9.]+x' | tail -1 | grep -oE '[0-9.]+')
 echo "عدد الأنوية: $CORES — سرعة تصغير 1080p→480p: ${SPEED}x"
 if awk "BEGIN{exit !($SPEED >= 2.0)}"; then
   green "ممتاز: 480p و 360p هيشتغلوا من غير تقطيع"
