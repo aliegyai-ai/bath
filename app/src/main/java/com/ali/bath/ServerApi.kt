@@ -117,7 +117,7 @@ object ServerApi {
 
     /** Adds a magnet link; returns its hash. */
     suspend fun addMagnet(magnet: String): String = withContext(Dispatchers.IO) {
-        val res = request("/torrents", JSONObject().put("action", "add").put("link", magnet).put("save_to_db", false).toString())
+        val res = request("/torrents", JSONObject().put("action", "add").put("link", magnet).put("save_to_db", false).toString(), timeout = 6_000)
         parse(JSONObject(res)).hash.ifBlank { throw IOException("السيرفر مرجعش التورنت") }
     }
 
@@ -128,14 +128,14 @@ object ServerApi {
             "Content-Type: application/x-bittorrent\r\n\r\n"
         val tail = "\r\n--$boundary--\r\n"
         val body = head.toByteArray() + bytes + tail.toByteArray()
-        val res = request("/torrent/upload", contentType = "multipart/form-data; boundary=$boundary", raw = body)
+        val res = request("/torrent/upload", contentType = "multipart/form-data; boundary=$boundary", raw = body, timeout = 8_000)
         val json = res.trim()
         val o = if (json.startsWith("[")) JSONArray(json).getJSONObject(0) else JSONObject(json)
         parse(o).hash.ifBlank { throw IOException("السيرفر مرجعش التورنت") }
     }
 
     suspend fun get(hash: String): ServerStatus? = withContext(Dispatchers.IO) {
-        runCatching { parse(JSONObject(request("/torrents", """{"action":"get","hash":"$hash"}"""))) }.getOrNull()
+        runCatching { parse(JSONObject(request("/torrents", """{"action":"get","hash":"$hash"}""", timeout = 6_000))) }.getOrNull()
     }
 
     /** Waits until the server has the torrent's file list (metadata). */
@@ -144,7 +144,7 @@ object ServerApi {
         while (System.currentTimeMillis() < end) {
             val st = get(hash)
             if (st != null && st.files.isNotEmpty()) return st
-            delay(1000)
+            delay(300)
         }
         return null
     }

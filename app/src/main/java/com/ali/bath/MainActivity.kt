@@ -284,8 +284,8 @@ fun App(
         if (Settings.serverOn(context)) {
             scope.launch {
                 screen = Screen.Loading("بيبعت للسيرفر…")
-                if (!ServerApi.reachable()) { toast("السيرفر مش متاح — هيتحمّل من الموبايل"); newDownloadLocal(input); return@launch }
                 val hash = toServer(input)
+                if (hash == null) { toast("السيرفر مش متاح — هيتحمّل من الموبايل"); newDownloadLocal(input); return@launch }
                 val st = hash?.let { ServerApi.waitForFiles(it) }
                 screen = if (hash == null || st == null) Screen.Failed("السيرفر معرفش يجيب بيانات التورنت.")
                 else Screen.DlPickServer(hash, st.title, st.files)
@@ -349,12 +349,9 @@ fun App(
         if (!Settings.serverOn(context) || input is Input.Video) { openLocal(input); return }
         scope.launch {
             screen = Screen.Loading("بيبعت للسيرفر…")
-            if (!ServerApi.reachable()) {
-                toast("السيرفر مش متاح — شغال من الموبايل")
-                openLocal(input); return@launch
-            }
+            // No separate test: send it straight away; if the server doesn't answer fast, use the phone.
             val hash = toServer(input)
-            if (hash == null) { toast("السيرفر مقبلش التورنت — شغال من الموبايل"); openLocal(input); return@launch }
+            if (hash == null) { toast("السيرفر مش متاح — شغال من الموبايل"); openLocal(input); return@launch }
             screen = Screen.Loading("السيرفر بيجيب بيانات التورنت…")
             val st = ServerApi.waitForFiles(hash)
             if (st == null) { screen = Screen.Failed("السيرفر ملقاش بيانات التورنت. ممكن مفيش ناس بتشاركه دلوقتي."); return@launch }
@@ -1320,7 +1317,10 @@ fun LoadingScreen(message: String, onCancel: () -> Unit) {
         Spacer(Modifier.height(22.dp))
         CircularProgressIndicator(color = Accent)
         Spacer(Modifier.height(20.dp))
+        var secs by remember(message) { mutableIntStateOf(0) }
+        LaunchedEffect(message) { while (true) { delay(1000); secs++ } }
         Text(message, textAlign = TextAlign.Center, fontSize = 17.sp)
+        Text("$secs ث", color = Accent, fontSize = 14.sp)
         Spacer(Modifier.height(6.dp))
         Text("ممكن ياخد لحد دقيقة حسب عدد الناس اللي بتشاركه", color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(20.dp))
