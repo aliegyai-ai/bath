@@ -70,8 +70,13 @@ else
   red "المعالج بطيء: استخدم 360p بس"
 fi
 
-step "5) اختبار"
-AUTH="ali:$(python3 -c "import json;print(next(iter(json.load(open('/opt/torrserver/accs.db')).values())))")"
+step "5) Preload أقل عشان الفيديو يبدأ أسرع"
+U=$(python3 -c "import json;print(next(iter(json.load(open('/opt/torrserver/accs.db')))))")
+P=$(python3 -c "import json;print(next(iter(json.load(open('/opt/torrserver/accs.db')).values())))")
+S=$(curl -fsS -u "$U:$P" -X POST http://127.0.0.1:8090/settings -d '{"action":"get"}' | python3 -c "import json,sys;d=json.load(sys.stdin);d['PreloadCache']=1;print(json.dumps(d))")
+curl -fsS -o /dev/null -u "$U:$P" -X POST http://127.0.0.1:8090/settings -H 'Content-Type: application/json' -d "{\"action\":\"set\",\"sets\":$S}" && green "PreloadCache = 1٪"
+
+step "6) اختبار"
 curl -fsS http://127.0.0.1:8091/echo && echo
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8091/info?hash=x&index=1")
 [ "$CODE" = "401" ] && green "من غير باسورد → 401 (الحماية شغالة)" || red "من غير باسورد رجع $CODE"
