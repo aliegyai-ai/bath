@@ -66,6 +66,14 @@ jobs:
             -t 20 -c:v libx264 -pix_fmt yuv420p -c:a ac3 -ac 2 ac3test.mkv
           ls -la ac3test.mkv
 
+      - name: Start a test TorrServer
+        run: |
+          URL=$(curl -s https://api.github.com/repos/YouROK/TorrServer/releases/latest | python3 -c 'import sys,json;print([a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"]=="TorrServer-linux-amd64"][0])')
+          mkdir -p ts && curl -sL -o ts/TorrServer "$URL" && chmod +x ts/TorrServer
+          echo '{"ali":"test"}' > ts/accs.db
+          (cd ts && nohup ./TorrServer -p 8090 -d . -a > ts.log 2>&1 &)
+          sleep 5; curl -s http://127.0.0.1:8090/echo; echo
+
       - name: Open the app on an emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -123,6 +131,18 @@ jobs:
             adb logcat -d > logcat_ac3.txt || true
             adb shell input keyevent KEYCODE_BACK || true
             sleep 2
+            adb shell am force-stop com.ali.bath || true
+            adb shell am start -n com.ali.bath/.MainActivity --es bath_test_server http://10.0.2.2:8090 --es bath_test_pass test || true
+            sleep 3
+            adb shell "am start -a android.intent.action.VIEW -p com.ali.bath -d 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337'" || true
+            sleep 50
+            adb shell screencap -p /sdcard/server_player.png || true; adb pull /sdcard/server_player.png server_player.png || true
+            curl -s -u ali:test -X POST http://127.0.0.1:8090/torrents -d '{"action":"list"}' > server_list.json || true
+            adb shell input keyevent KEYCODE_BACK || true
+            sleep 3
+            adb shell screencap -p /sdcard/server_close.png || true; adb pull /sdcard/server_close.png server_close.png || true
+            adb shell input keyevent KEYCODE_BACK || true
+            sleep 2
             adb shell wm size 2560x1600 || true
             adb shell wm density 320 || true
             sleep 3
@@ -149,7 +169,7 @@ jobs:
       - name: Save test results to debug-logs branch
         if: always()
         run: |
-          mkdir -p out && cp logcat.txt logcat_ac3.txt audio.txt *.png out/ 2>/dev/null || true
+          mkdir -p out && cp logcat.txt logcat_ac3.txt audio.txt server_list.json ts/ts.log *.png out/ 2>/dev/null || true
           cd out
           git init -q -b debug-logs
           git config user.name "ci" && git config user.email "ci@users.noreply.github.com"

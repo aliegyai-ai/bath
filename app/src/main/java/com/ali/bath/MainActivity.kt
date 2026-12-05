@@ -117,6 +117,13 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         intent ?: return
+        // Automatic tests only (emulator): point the app at a test TorrServer.
+        val isEmulator = Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone") || Build.HARDWARE.contains("ranchu")
+        intent.getStringExtra("bath_test_server")?.takeIf { isEmulator }?.let { u ->
+            ServerApi.url = u; ServerApi.user = "ali"; ServerApi.password = intent.getStringExtra("bath_test_pass").orEmpty()
+            Settings.setServerOn(this, true)
+            return
+        }
         if (intent.getBooleanExtra(DownloadService.EXTRA_OPEN_LIBRARY, false)) {
             openLibrary.value = true
             return
