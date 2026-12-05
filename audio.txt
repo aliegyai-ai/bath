@@ -1,0 +1,11 @@
+      11    4096       0       0   Track ID: 55
+       8  135168       0       0   Track ID: 56
+  Fast track availMask=0xfe
+  AudioMixer tracks: 55 56 
+  2 Tracks of which 1 are active
+    Type     Id Active Client Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB  R dB  VS dB   Server FrmCnt  FrmRdy F Underruns  Flushed BitPerfect   Latency
+  Fast track availMask=0xfe
+  AudioMixer tracks: 
+  0 Tracks
+1 createTrack n=2 ave=11.2639 std=10.0029 min=4.19073 max=18.337
+retired [ { IAudioFlinger::createTrack scheduled 11:31:44.144 deadline :47.144 tid 861 } { IAudioFlinger::acquireAudioSessionId scheduled 11:31:44.150 deadline :47.150 tid 861 } { IAudioFlinger::newAudioUniqueId scheduled 11:31:44.150 deadline :47.150 tid 861 } { StreamOutHalHidl::getLatency scheduled 11:31:44.151 deadline  tid 499 } { StreamOutHalHidl::getLatency scheduled 11:31:44.151 deadline  tid 505 } { IAudioFlinger::registerClient scheduled 11:31:44.151 deadline :47.151 tid 861 } { IAudioPolicyService::listAudioPorts scheduled 11:31:44.168 deadline :47.168 tid 861 } { IAudioPolicyService::listAudioPorts scheduled 11:31:44.169 deadline :47.169 tid 861 } { IAudioPolicyService::listAudioPatches scheduled 11:31:44.169 deadline :47.169 tid 861 } { IAudioPolicyService::listAudioPatches scheduled 11:31:44.169 deadline :47.169 tid 861 } { StreamOutHalHidl::updateSourceMetadata scheduled 11:31:44.172 deadline  tid 499 } { StreamOutHalHidl::dump scheduled 11:31:55.791 deadline  tid 412 } { StreamOutHalHidl::dump scheduled 11:31:55.794 deadline  tid 412 } { DeviceHalHidl::dump scheduled 11:31:55.794 deadline  tid 412 } { DeviceHalHidl::dump scheduled 11:31:55.794 deadline  tid 412 } { DeviceHalHidl::dump scheduled 11:31:55.794 deadline  tid 412 } ]
