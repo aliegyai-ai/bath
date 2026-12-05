@@ -51,17 +51,6 @@ object Settings {
     fun wifiOnly(c: Context): Boolean = prefs(c).getBoolean("wifi_only", false)
     fun setWifiOnly(c: Context, v: Boolean) = prefs(c).edit().putBoolean("wifi_only", v).apply()
 
-    // VPN
-    fun vpnAuto(c: Context): Boolean = prefs(c).getBoolean("vpn_auto", true)
-    fun setVpnAuto(c: Context, v: Boolean) = prefs(c).edit().putBoolean("vpn_auto", v).apply()
-    fun wgConfig(c: Context): String = prefs(c).getString("wg_conf", "").orEmpty()
-    fun setWgConfig(c: Context, v: String) = prefs(c).edit().putString("wg_conf", v.trim()).apply()
-    fun warpConfig(c: Context): String = prefs(c).getString("warp_conf", "").orEmpty()
-    fun setWarpConfig(c: Context, v: String) = prefs(c).edit().putString("warp_conf", v).apply()
-
-    fun warpPort(c: Context): Int = prefs(c).getInt("warp_port", 0)
-    fun setWarpPort(c: Context, v: Int) = prefs(c).edit().putInt("warp_port", v).apply()
-
     // Browser
     fun sitesJson(c: Context): String? = prefs(c).getString("sites", null)
     fun setSitesJson(c: Context, v: String) = prefs(c).edit().putString("sites", v).apply()

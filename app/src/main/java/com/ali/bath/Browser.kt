@@ -313,7 +313,6 @@ fun BrowseScreen(
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line,
                     focusedContainerColor = Card, unfocusedContainerColor = Card),
             )
-            VpnBadge(Modifier.padding(start = 6.dp))
         }
         // Tools
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -422,27 +421,6 @@ fun AddSiteDialog(url: String, words: String?, onDismiss: () -> Unit, onSave: (S
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
     )
-}
-
-@Composable
-fun VpnBadge(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
-    val st by Vpn.state.collectAsState()
-    val (label, color) = when (st) {
-        VpnState.On -> "VPN" to Accent
-        VpnState.Connecting -> "…VPN" to Muted
-        is VpnState.Failed -> "VPN ✕" to Danger
-        VpnState.Off -> "VPN" to Line
-    }
-    Row(
-        modifier.clip(RoundedCornerShape(14.dp)).border(1.dp, color, RoundedCornerShape(14.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(if (st == VpnState.On) Icons.Rounded.VpnLock else Icons.Rounded.VpnKeyOff, null, tint = color, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(label, color = color, fontSize = 11.sp)
-    }
 }
 
 /** The row of the user's sites on the home screen. */

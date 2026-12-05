@@ -45,7 +45,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.lifecycleScope
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.Dispatchers
@@ -87,34 +86,17 @@ sealed interface Screen {
 
 class MainActivity : ComponentActivity() {
 
-    private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        if (r.resultCode == RESULT_OK) lifecycleScope.launch { Vpn.up(applicationContext) }
-        else Vpn.state.value = VpnState.Failed("محتاج توافق على إذن الـ VPN")
-    }
-
-    /** Turns the VPN on, asking Android's permission the first time. */
-    fun startVpn() {
-        val ask = android.net.VpnService.prepare(this)
-        if (ask == null) lifecycleScope.launch { Vpn.up(applicationContext) } else vpnPermission.launch(ask)
-    }
-
-    private val incoming = MutableStateFlow<Input?>(null)
-    private val openLibrary = MutableStateFlow(false)
-    private val openDownloads = MutableStateFlow(false)
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TorrentEngine.init(applicationContext)
         Settings.init(applicationContext)
         Downloads.init(applicationContext)
         Sites.init(applicationContext)
-        Vpn.activityAlive = true
-        if (Settings.vpnAuto(this) && !Vpn.isEmulator) startVpn()
         if (Downloads.hasActive()) DownloadService.start(applicationContext)
         handleIntent(intent)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                BathTheme { App(incoming, openLibrary, openDownloads, ::resetWindow, ::startVpn) }
+                BathTheme { App(incoming, openLibrary, openDownloads, ::resetWindow) }
             }
         }
     }
@@ -159,8 +141,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        Vpn.activityAlive = false
-        if (isFinishing) { TorrentEngine.wipeAllUnfinished(); Vpn.downIfIdle() }
+        if (isFinishing) TorrentEngine.wipeAllUnfinished()
     }
 }
 
@@ -179,7 +160,6 @@ fun App(
     openLibrary: MutableStateFlow<Boolean>,
     openDownloads: MutableStateFlow<Boolean>,
     resetWindow: () -> Unit,
-    startVpn: () -> Unit,
 ) {
     var screen by remember { mutableStateOf<Screen>(Screen.Main(Tab.Home)) }
     var askClose by remember { mutableStateOf<ActiveStream?>(null) }
@@ -235,7 +215,6 @@ fun App(
         }
         scope.launch {
             screen = Screen.Loading(if (input is Input.Magnet) "بيجيب بيانات التورنت…" else "بيقرأ ملف التورنت…")
-            Vpn.awaitReady(context)
             val bytes = withContext(Dispatchers.IO) {
                 runCatching {
                     when (input) {
@@ -281,7 +260,6 @@ fun App(
             screen = Screen.Loading(
                 if (input is Input.Magnet) "بيدوّر على مصادر ويجيب بيانات التورنت…" else "بيقرأ ملف التورنت…"
             )
-            Vpn.awaitReady(context)
             val info = loadInfo(input)
             if (info == null) {
                 screen = Screen.Failed("معرفتش أجيب بيانات التورنت. اتأكد من الرابط أو إن فيه ناس بتشاركه (Seeders) وجرّب تاني.")
@@ -387,10 +365,6 @@ fun App(
             open(it)
         }
     }
-    val vpnState by Vpn.state.collectAsState()
-    LaunchedEffect(vpnState) {
-        (vpnState as? VpnState.Failed)?.let { toast(it.reason) }
-    }
     LaunchedEffect(wantDownloads) {
         if (wantDownloads) {
             openDownloads.value = false
@@ -416,7 +390,6 @@ fun App(
                             onSmart = ::smartSubmit,
                             onOpenSite = { site -> openBrowse(browseUrl(site.home, site)) },
                             onAddSite = { addSite = true },
-                            onVpn = startVpn,
                             onLibrary = { screen = Screen.Main(Tab.Library) },
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
                         )
@@ -618,14 +591,12 @@ fun HomeScreen(
     onSmart: (String) -> Unit,
     onOpenSite: (Site) -> Unit,
     onAddSite: () -> Unit,
-    onVpn: () -> Unit,
     onLibrary: () -> Unit,
     onPlay: (LibraryItem) -> Unit,
 ) {
     val context = LocalContext.current
     var text by rememberSaveable { mutableStateOf("") }
     val bg by TorrentEngine.background.collectAsState()
-    val vpn by Vpn.state.collectAsState()
     var items by remember { mutableStateOf(Library.items()) }
     LaunchedEffect(Unit) { while (true) { delay(3000); items = Library.items() } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -642,9 +613,6 @@ fun HomeScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(greeting(), color = Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                VpnBadge(onClick = {
-                    if (vpn == VpnState.On) Vpn.down() else onVpn()
-                })
             }
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Emblem(if (tablet) 92.dp else 74.dp)
@@ -943,7 +911,6 @@ fun SettingsScreen() {
     fun changed() { tick++ }
     var editKey by remember { mutableStateOf(false) }
     var editOsKey by remember { mutableStateOf(false) }
-    var editWg by remember { mutableStateOf(false) }
     var cacheSize by remember { mutableLongStateOf(0L) }
     var libSize by remember { mutableLongStateOf(0L) }
     LaunchedEffect(tick) {
@@ -1028,44 +995,6 @@ fun SettingsScreen() {
                     }
                 }
 
-                SettingsGroup("الـ VPN", Icons.Rounded.VpnLock) {
-                    val vs by Vpn.state.collectAsState()
-                    val vinfo by Vpn.info.collectAsState()
-                    SwitchRow("VPN تلقائي", "بيشتغل لما تفتح «بث» ويقف لما تقفله — ولنت «بث» بس", Settings.vpnAuto(context)) {
-                        Settings.setVpnAuto(context, it); changed()
-                        if (it) (context as? MainActivity)?.startVpn() else Vpn.down()
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("الحالة")
-                            Text(
-                                when (val v = vs) {
-                                    VpnState.On -> "شغال ✓ — " + vinfo
-                                    VpnState.Connecting -> vinfo.ifBlank { "بيتوصل…" }
-                                    VpnState.Off -> "مقفول"
-                                    is VpnState.Failed -> "معرفش يشتغل: ${v.reason}"
-                                },
-                                color = if (vs == VpnState.On) Accent else Muted, fontSize = 12.sp,
-                            )
-                        }
-                        TextButton(onClick = { if (vs == VpnState.On) Vpn.down() else (context as? MainActivity)?.startVpn() }) {
-                            Text(if (vs == VpnState.On) "اقفله" else "شغّله", color = Accent)
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("إعدادات WireGuard خاصة")
-                            Text(if (Settings.wgConfig(context).isBlank()) "مش مستخدمة — شغال بـ WARP المجاني" else "مستخدمة ✓", color = Muted, fontSize = 12.sp)
-                        }
-                        TextButton(onClick = { editWg = true }) { Text("تعديل", color = Accent) }
-                    }
-                    TextButton(onClick = {
-                        Vpn.down(); Vpn.resetWarp(context)
-                        if (Settings.vpnAuto(context)) (context as? MainActivity)?.startVpn()
-                        changed()
-                    }) { Text("اعمل حساب WARP جديد (لو الـ VPN مش شغال)", color = Muted, fontSize = 13.sp) }
-                }
-
                 SettingsGroup("التخزين", Icons.Rounded.Storage) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -1093,32 +1022,6 @@ fun SettingsScreen() {
         }
     }
 
-    if (editWg) {
-        var conf by remember { mutableStateOf(Settings.wgConfig(context)) }
-        AlertDialog(
-            onDismissRequest = { editWg = false },
-            containerColor = Bg,
-            title = { Text("إعدادات WireGuard", fontFamily = Ruqaa) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("الصق ملف الإعدادات (.conf) اللي بيدّيهولك أي VPN بيدعم WireGuard. سيبه فاضي عشان يرجع لـ WARP المجاني.", color = Muted, fontSize = 13.sp)
-                    OutlinedTextField(
-                        value = conf, onValueChange = { conf = it }, minLines = 6, maxLines = 12,
-                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr, fontSize = 12.sp),
-                        placeholder = { Text("[Interface]\nPrivateKey = …") },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    Settings.setWgConfig(context, conf); editWg = false; Vpn.down()
-                    if (Settings.vpnAuto(context)) (context as? MainActivity)?.startVpn()
-                    changed()
-                }) { Text("حفظ", color = Accent) }
-            },
-            dismissButton = { TextButton(onClick = { editWg = false }) { Text("إلغاء") } },
-        )
-    }
     if (editOsKey) KeyDialog("مفتاح OpenSubtitles", Settings.osKey(context), onSave = { Settings.setOsKey(context, it); editOsKey = false; changed() }) { editOsKey = false }
     if (editKey) {
         var key by remember { mutableStateOf(Settings.subdlKey(context)) }
