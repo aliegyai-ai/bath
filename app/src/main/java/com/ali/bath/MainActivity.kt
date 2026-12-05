@@ -387,6 +387,10 @@ fun App(
             open(it)
         }
     }
+    val vpnState by Vpn.state.collectAsState()
+    LaunchedEffect(vpnState) {
+        (vpnState as? VpnState.Failed)?.let { toast(it.reason) }
+    }
     LaunchedEffect(wantDownloads) {
         if (wantDownloads) {
             openDownloads.value = false
@@ -1026,6 +1030,7 @@ fun SettingsScreen() {
 
                 SettingsGroup("الـ VPN", Icons.Rounded.VpnLock) {
                     val vs by Vpn.state.collectAsState()
+                    val vinfo by Vpn.info.collectAsState()
                     SwitchRow("VPN تلقائي", "بيشتغل لما تفتح «بث» ويقف لما تقفله — ولنت «بث» بس", Settings.vpnAuto(context)) {
                         Settings.setVpnAuto(context, it); changed()
                         if (it) (context as? MainActivity)?.startVpn() else Vpn.down()
@@ -1035,8 +1040,8 @@ fun SettingsScreen() {
                             Text("الحالة")
                             Text(
                                 when (val v = vs) {
-                                    VpnState.On -> "شغال ✓ — " + (if (Settings.wgConfig(context).isBlank()) "Cloudflare WARP" else "إعداداتك الخاصة")
-                                    VpnState.Connecting -> "بيتوصل…"
+                                    VpnState.On -> "شغال ✓ — " + vinfo
+                                    VpnState.Connecting -> vinfo.ifBlank { "بيتوصل…" }
                                     VpnState.Off -> "مقفول"
                                     is VpnState.Failed -> "معرفش يشتغل: ${v.reason}"
                                 },

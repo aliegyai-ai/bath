@@ -59,6 +59,9 @@ object Settings {
     fun warpConfig(c: Context): String = prefs(c).getString("warp_conf", "").orEmpty()
     fun setWarpConfig(c: Context, v: String) = prefs(c).edit().putString("warp_conf", v).apply()
 
+    fun warpPort(c: Context): Int = prefs(c).getInt("warp_port", 0)
+    fun setWarpPort(c: Context, v: Int) = prefs(c).edit().putInt("warp_port", v).apply()
+
     // Browser
     fun sitesJson(c: Context): String? = prefs(c).getString("sites", null)
     fun setSitesJson(c: Context, v: String) = prefs(c).edit().putString("sites", v).apply()

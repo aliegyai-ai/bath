@@ -6,7 +6,11 @@ import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.Config
 import com.wireguard.crypto.KeyPair
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
@@ -41,7 +45,8 @@ object Vpn {
     private val tunnel = object : Tunnel {
         override fun getName() = "bath"
         override fun onStateChange(newState: Tunnel.State) {
-            state.value = if (newState == Tunnel.State.UP) VpnState.On else VpnState.Off
+            // "On" is only set after a real handshake; here we just notice it going down.
+            if (newState == Tunnel.State.DOWN && state.value == VpnState.On) state.value = VpnState.Off
         }
     }
 
@@ -50,23 +55,98 @@ object Vpn {
         get() = Build.FINGERPRINT.contains("generic") || Build.FINGERPRINT.contains("emu") ||
             Build.MODEL.contains("sdk_gphone") || Build.HARDWARE.contains("ranchu")
 
+    /** Which endpoint/port worked, or why it failed — shown in Settings. */
+    val info = MutableStateFlow("")
+
+    // WARP answers on several ports; some networks block 2408, so we try others.
+    private val WARP_PORTS = listOf(2408, 500, 1701, 4500, 854, 894)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var watchdog: Job? = null
+
     suspend fun up(context: Context): Boolean = withContext(Dispatchers.IO) {
         if (state.value == VpnState.On) return@withContext true
+        if (state.value == VpnState.Connecting) { awaitDone(); return@withContext state.value == VpnState.On }
         state.value = VpnState.Connecting
         try {
-            val cfg = config(context)
             val b = backend ?: GoBackend(context.applicationContext).also { backend = it }
-            b.setState(tunnel, Tunnel.State.UP, cfg)
-            state.value = VpnState.On
-            true
+            val custom = Settings.wgConfig(context)
+            val base = onlyThisApp(if (custom.isNotBlank()) custom else warpConfig(context), context.packageName)
+            val candidates: List<Pair<String, String>> = if (custom.isNotBlank()) listOf("إعداداتك" to base) else {
+                val saved = Settings.warpPort(context)
+                (listOfNotNull(saved.takeIf { it > 0 }) + WARP_PORTS).distinct().map { port ->
+                    "بورت $port" to base.replace(Regex("""(?im)^(\s*Endpoint\s*=\s*[^:\s]+):\d+"""), "$1:$port")
+                }
+            }
+            for ((label, text) in candidates) {
+                info.value = "بيجرّب $label…"
+                val cfg = Config.parse(BufferedReader(StringReader(text)))
+                b.setState(tunnel, Tunnel.State.UP, cfg)
+                if (waitForHandshake(b, 5_000)) {
+                    if (custom.isBlank()) label.removePrefix("بورت ").toIntOrNull()?.let { Settings.setWarpPort(context, it) }
+                    info.value = "متصل (${if (custom.isBlank()) "WARP — $label" else label})"
+                    state.value = VpnState.On
+                    startWatchdog(context)
+                    return@withContext true
+                }
+            }
+            // Nothing answered: never leave the app without internet.
+            runCatching { b.setState(tunnel, Tunnel.State.DOWN, null) }
+            val why = "الـ VPN مش متاح على الشبكة دي — التطبيق شغال من غيره"
+            info.value = why
+            state.value = VpnState.Failed(why)
+            false
         } catch (e: Exception) {
+            runCatching { backend?.setState(tunnel, Tunnel.State.DOWN, null) }
+            info.value = e.message ?: e.javaClass.simpleName
             state.value = VpnState.Failed(e.message ?: e.javaClass.simpleName)
             false
         }
     }
 
+    private suspend fun awaitDone() {
+        withTimeoutOrNull(40_000) { while (state.value == VpnState.Connecting) delay(200) }
+    }
+
+    /** True once the server has really answered (a WireGuard handshake happened). */
+    private suspend fun waitForHandshake(b: GoBackend, timeoutMs: Long): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            val ok = runCatching {
+                val st = b.getStatistics(tunnel)
+                st.peers().any { k -> (st.peer(k)?.latestHandshakeEpochMillis() ?: 0L) > 0L }
+            }.getOrDefault(false)
+            if (ok) return true
+            delay(400)
+        }
+        return false
+    }
+
+    /** If the tunnel goes quiet (network changed, port blocked later), reconnect or step aside. */
+    private fun startWatchdog(context: Context) {
+        watchdog?.cancel()
+        watchdog = scope.launch {
+            while (true) {
+                delay(30_000)
+                if (state.value != VpnState.On) break
+                val b = backend ?: break
+                val last = runCatching {
+                    val st = b.getStatistics(tunnel)
+                    st.peers().maxOfOrNull { k -> st.peer(k)?.latestHandshakeEpochMillis() ?: 0L } ?: 0L
+                }.getOrDefault(0L)
+                if (last > 0 && System.currentTimeMillis() - last > 200_000) {
+                    state.value = VpnState.Off
+                    runCatching { b.setState(tunnel, Tunnel.State.DOWN, null) }
+                    up(context)
+                    break
+                }
+            }
+        }
+    }
+
     fun down() {
+        watchdog?.cancel()
         runCatching { backend?.setState(tunnel, Tunnel.State.DOWN, null) }
+        info.value = ""
         state.value = VpnState.Off
     }
 
@@ -78,15 +158,9 @@ object Vpn {
     /** Waits (a few seconds at most) for a connecting VPN, so torrents don't start outside it. */
     suspend fun awaitReady(context: Context) {
         if (!Settings.vpnAuto(context) || isEmulator) return
-        withTimeoutOrNull(10_000) {
+        withTimeoutOrNull(40_000) {
             while (state.value == VpnState.Connecting) delay(200)
         }
-    }
-
-    private fun config(context: Context): Config {
-        val custom = Settings.wgConfig(context)
-        val text = if (custom.isNotBlank()) custom else warpConfig(context)
-        return Config.parse(BufferedReader(StringReader(onlyThisApp(text, context.packageName))))
     }
 
     /** Makes sure the tunnel only carries this app, whatever config was pasted. */
@@ -100,7 +174,7 @@ object Vpn {
         return lines.joinToString("\n")
     }
 
-    fun resetWarp(context: Context) = Settings.setWarpConfig(context, "")
+    fun resetWarp(context: Context) { Settings.setWarpConfig(context, ""); Settings.setWarpPort(context, 0) }
 
     /** Registers a free WARP device once and keeps its WireGuard config. */
     private fun warpConfig(context: Context): String {
