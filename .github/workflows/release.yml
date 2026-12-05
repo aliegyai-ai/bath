@@ -94,7 +94,7 @@ jobs:
             adb shell screencap -p /sdcard/close.png || true; adb pull /sdcard/close.png close.png || true
             adb shell am start -n com.ali.bath/.MainActivity || true
             sleep 3
-            adb shell input tap 160 300 || true
+            adb shell input tap 150 330 || true
             sleep 1
             adb shell input text "sintel" || true
             adb shell input keyevent 66 || true

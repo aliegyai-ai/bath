@@ -651,9 +651,13 @@ fun HomeScreen(
             // One smart bar: search your sites, open an address, or play a magnet link.
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = { v ->
+                    // Enter on the keyboard = search
+                    if (v.contains('\n')) { text = v.replace("\n", ""); onSmart(text) } else text = v
+                },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("دوّر في مواقعك، أو حط رابط ماجنت أو عنوان موقع", color = Muted, fontSize = 14.sp) },
+                placeholder = { Text("دوّر في مواقعك أو حط رابط…", color = Muted, fontSize = 14.sp, maxLines = 1) },
                 leadingIcon = { Icon(if (isMagnet) Icons.Rounded.Link else Icons.Rounded.Search, null, tint = Accent) },
                 trailingIcon = {
                     Row {
@@ -668,7 +672,6 @@ fun HomeScreen(
                     }
                 },
                 textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content, fontSize = 15.sp),
-                maxLines = 3,
                 shape = RoundedCornerShape(28.dp),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { onSmart(text) }),
