@@ -70,7 +70,7 @@ jobs:
 
       - name: Start a test TorrServer
         run: |
-          URL=$(curl -s https://api.github.com/repos/YouROK/TorrServer/releases/latest | python3 -c 'import sys,json;print([a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"]=="TorrServer-linux-amd64"][0])')
+          URL=https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-linux-amd64
           mkdir -p ts && curl -sL -o ts/TorrServer "$URL" && chmod +x ts/TorrServer
           echo '{"ali":"test"}' > ts/accs.db
           (cd ts && nohup ./TorrServer -p 8090 -d . -a > ts.log 2>&1 &)
