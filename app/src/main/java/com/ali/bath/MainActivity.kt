@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("bath_test_server")?.takeIf { isEmulator }?.let { u ->
             ServerApi.url = u; ServerApi.user = "ali"; ServerApi.password = intent.getStringExtra("bath_test_pass").orEmpty()
             Settings.setServerOn(this, true)
+            intent.getStringExtra("bath_test_saver")?.let { Settings.setSaverProfile(this, it) }
             return
         }
         if (intent.getBooleanExtra(DownloadService.EXTRA_OPEN_LIBRARY, false)) {
@@ -643,7 +644,11 @@ fun App(
             confirmButton = {
                 Button(onClick = {
                     askServerClose = null
-                    Downloads.addServer(src.hash, src.title, listOf(src.file), library = true, subsDir = src.subsDir.absolutePath)
+                    scope.launch {
+                        // In «توفير الباقة» keep the shrunk version too, so saving doesn't eat the data plan.
+                        val p = Settings.saverProfile(context).takeIf { it != "orig" && ServerApi.saverAvailable() }
+                        Downloads.addServer(src.hash, src.title, listOf(src.file), library = true, subsDir = src.subsDir.absolutePath, profile = p)
+                    }
                     if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                     DownloadService.start(context)
                     resetWindow()
@@ -1162,6 +1167,11 @@ fun SettingsScreen() {
                     SwitchRow("شغّل من السيرفر", "السيرفر هو اللي بيحمّل التورنت، والموبايل بيتفرج بس — محتاج Amnezia شغال", Settings.serverOn(context)) {
                         Settings.setServerOn(context, it); changed()
                     }
+                    ChoiceRow(
+                        "توفير الباقة (السيرفر بيصغّر الفيديو)",
+                        listOf("orig" to "الأصلية", "480" to "موفّر 480p", "360" to "موفّر جداً 360p"),
+                        Settings.saverProfile(context),
+                    ) { Settings.setSaverProfile(context, it); changed() }
                     var url by remember { mutableStateOf(ServerApi.url) }
                     var user by remember { mutableStateOf(ServerApi.user) }
                     var pass by remember { mutableStateOf(ServerApi.password) }

@@ -153,6 +153,56 @@ object ServerApi {
         runCatching { request("/torrents", """{"action":"rem","hash":"$hash"}""") }
     }
 
+    // ── «توفير الباقة»: bath-tx on port 8091 shrinks the video on the server ──
+    private val txBase: String
+        get() = Uri.parse(url).let { u -> "${u.scheme ?: "http"}://${u.host}:8091" }
+
+    fun txUrl(hash: String, file: ServerFile, profile: String, startSec: Double): String =
+        "$txBase/tx?hash=$hash&index=${file.id}&p=$profile&ss=${String.format(java.util.Locale.US, "%.2f", startSec)}"
+
+    /** Video length in ms (asked once; the server probes the file). 0 = unknown. */
+    suspend fun duration(hash: String, file: ServerFile): Long = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = URL("$txBase/info?hash=$hash&index=${file.id}").openConnection() as HttpURLConnection
+            c.connectTimeout = 6_000; c.readTimeout = 90_000
+            c.setRequestProperty("Authorization", authHeader)
+            try { (JSONObject(c.inputStream.use { String(it.readBytes()) }).optDouble("duration", 0.0) * 1000).toLong() }
+            finally { c.disconnect() }
+        }.getOrDefault(0L)
+    }
+
+    suspend fun saverAvailable(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = URL("$txBase/echo").openConnection() as HttpURLConnection
+            c.connectTimeout = 4_000; c.readTimeout = 4_000
+            try { c.responseCode == 200 } finally { c.disconnect() }
+        }.getOrDefault(false)
+    }
+
+    /** Downloads the shrunk version (no resume: it's made on the fly). */
+    fun downloadTx(hash: String, file: ServerFile, profile: String, out: File, isCancelled: () -> Boolean, onProgress: (Long) -> Unit) {
+        out.parentFile?.mkdirs()
+        val c = URL(txUrl(hash, file, profile, 0.0)).openConnection() as HttpURLConnection
+        c.connectTimeout = 20_000; c.readTimeout = 120_000
+        c.setRequestProperty("Authorization", authHeader)
+        try {
+            if (c.responseCode !in 200..299) throw IOException("السيرفر رد بـ ${c.responseCode}")
+            var done = 0L; var last = 0L
+            out.outputStream().use { o ->
+                c.inputStream.use { input ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        if (isCancelled()) return
+                        val n = input.read(buf); if (n < 0) break
+                        o.write(buf, 0, n); done += n
+                        if (done - last > 500_000) { onProgress(done); last = done }
+                    }
+                }
+            }
+            onProgress(done)
+        } finally { c.disconnect() }
+    }
+
     fun streamUrl(hash: String, file: ServerFile): String =
         "$url/stream/${Uri.encode(file.name)}?link=$hash&index=${file.id}&play"
 

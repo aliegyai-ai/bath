@@ -55,7 +55,11 @@ class DlTask(
     val library: Boolean = false,
     /** Subtitles to keep with a library video. */
     val subsDir: String? = null,
+    /** Save the shrunk server version ("480"/"360") instead of the original. */
+    val profile: String? = null,
 ) {
+    @Volatile @Transient var finished = false
+    @Transient var estTotal: Long = 0
     @Transient var handle: TorrentHandle? = null
     @Volatile @Transient var doneBytes: Long = 0
     @Transient var worker: kotlinx.coroutines.Job? = null
@@ -121,9 +125,9 @@ object Downloads {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     /** Adds a download whose files come from the user's TorrServer. */
-    fun addServer(hash: String, name: String, files: List<ServerFile>, library: Boolean = false, subsDir: String? = null): DlTask {
+    fun addServer(hash: String, name: String, files: List<ServerFile>, library: Boolean = false, subsDir: String? = null, profile: String? = null): DlTask {
         tasks.value.firstOrNull { it.hash == hash && it.library == library }?.let { if (!it.done) return it }
-        val task = DlTask(hash, name, files.map { DlFile(it.id, it.path, it.size) }, server = true, library = library, subsDir = subsDir)
+        val task = DlTask(hash, name, files.map { DlFile(it.id, it.path, it.size) }, server = true, library = library, subsDir = subsDir, profile = profile)
         tasks.value = tasks.value.filterNot { it.hash == hash && it.library == library } + task
         save()
         startWorker(task)
@@ -135,6 +139,21 @@ object Downloads {
         t.worker = scope.launch {
             while (isActive && !t.paused && !t.done) {
                 try {
+                    val p = t.profile
+                    if (p != null) {
+                        // Shrunk version: made on the fly, so start over each time.
+                        val f = t.files.first()
+                        val sf = ServerFile(f.index, f.path, f.size)
+                        if (t.estTotal == 0L) {
+                            val ms = ServerApi.duration(t.hash, sf)
+                            t.estTotal = ms / 1000 * (if (p == "360") 44_000L else 78_000L)
+                        }
+                        ServerApi.downloadTx(t.hash, sf, p, localFile(t, f), isCancelled = { !isActive || t.paused }) { got -> t.doneBytes = got }
+                        if (!isActive || t.paused) return@launch
+                        t.finished = true
+                        t.error = null
+                        return@launch
+                    }
                     var before = 0L
                     for (f in t.files) {
                         val out = localFile(t, f)
@@ -187,6 +206,10 @@ object Downloads {
     /** Bytes done / wanted for a task. */
     fun progress(t: DlTask): Pair<Long, Long> {
         if (t.done) return t.totalSize to t.totalSize
+        if (t.server && t.profile != null) {
+            if (t.finished) return t.doneBytes to t.doneBytes.coerceAtLeast(1)
+            return t.doneBytes to maxOf(t.estTotal, t.doneBytes + 1)
+        }
         if (t.server) return t.doneBytes to t.totalSize.coerceAtLeast(1)
         val st = t.handle?.takeIf { it.isValid }?.status() ?: return 0L to t.totalSize
         return st.totalWantedDone() to st.totalWanted().coerceAtLeast(1)
@@ -214,7 +237,7 @@ object Downloads {
         for (t in tasks.value) {
             if (t.done || t.paused) continue
             val (done, total) = progress(t)
-            if (total > 0 && done >= total) {
+            if ((t.profile == null && total > 0 && done >= total) || t.finished) {
                 if (t.library) saveToLibrary(t) else exportAll(t)
                 if (t.server) scope.launch { ServerApi.remove(t.hash) }
                 t.handle?.let { TorrentEngine.removeHandle(it) }
@@ -289,7 +312,7 @@ object Downloads {
         tasks.value.forEach { t ->
             arr.put(JSONObject().apply {
                 put("hash", t.hash); put("name", t.name); put("paused", t.paused); put("done", t.done)
-                put("server", t.server); put("library", t.library); t.subsDir?.let { put("subs", it) }
+                put("server", t.server); put("library", t.library); t.subsDir?.let { put("subs", it) }; t.profile?.let { put("profile", it) }
                 put("files", JSONArray().apply {
                     t.files.forEach { f ->
                         put(JSONObject().apply {
@@ -319,6 +342,7 @@ object Downloads {
                 server = o.optBoolean("server"),
                 library = o.optBoolean("library"),
                 subsDir = o.optString("subs").ifBlank { null },
+                profile = o.optString("profile").ifBlank { null },
             )
         }
     }.getOrDefault(emptyList())

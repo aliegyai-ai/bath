@@ -55,6 +55,10 @@ object Settings {
     fun serverOn(c: Context): Boolean = prefs(c).getBoolean("server_on", false)
     fun setServerOn(c: Context, v: Boolean) = prefs(c).edit().putBoolean("server_on", v).apply()
 
+    /** «توفير الباقة» when streaming from the server: "orig", "480" or "360". */
+    fun saverProfile(c: Context): String = prefs(c).getString("saver", "480")!!
+    fun setSaverProfile(c: Context, v: String) = prefs(c).edit().putString("saver", v).apply()
+
     // Browser
     fun sitesJson(c: Context): String? = prefs(c).getString("sites", null)
     fun setSitesJson(c: Context, v: String) = prefs(c).edit().putString("sites", v).apply()

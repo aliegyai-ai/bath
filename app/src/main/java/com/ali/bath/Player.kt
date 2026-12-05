@@ -176,6 +176,24 @@ fun PlayerScreen(
     val stream = (source as? PlaySource.Torrent)?.stream
     val server = source as? PlaySource.Server
     val live = stream != null || server != null
+    // «توفير الباقة»: the server shrinks the video; the stream starts at [txBase] ms.
+    var profile by remember { mutableStateOf(if (server != null) Settings.saverProfile(context) else "orig") }
+    var saverOk by remember { mutableStateOf(true) }
+    /** Read at call time (also from long-running loops), never a stale copy. */
+    fun isTx() = server != null && profile != "orig" && saverOk
+    val tx = isTx()
+    var txBase by remember {
+        mutableLongStateOf(
+            if (startPositionMs > 0) startPositionMs
+            else if (Settings.resume(context)) Settings.position(context, videoKey(source.fileName, source.sizeBytes)) else 0L
+        )
+    }
+    var txDuration by remember { mutableLongStateOf(0L) }
+    var txWasOn by remember { mutableStateOf(false) }
+
+    /** Position in the whole video (in saver mode the stream starts at txBase). */
+    fun absPos(p: Player): Long = if (isTx()) txBase + p.currentPosition else p.currentPosition
+    fun absDur(p: Player): Long = if (isTx()) txDuration else p.duration.coerceAtLeast(0)
     val key = videoKey(source.fileName, source.sizeBytes)
 
     var smooth by remember { mutableStateOf(Settings.smoothDefault(context)) }
@@ -257,12 +275,14 @@ fun PlayerScreen(
     }
 
     // (Re)load whenever the subtitle list, the chosen one or the timing changes; keeps the position.
-    LaunchedEffect(player, allSubs, preferredSub, subOffset, subsOff) {
+    LaunchedEffect(player, allSubs, preferredSub, subOffset, subsOff, tx, txBase) {
         val wantLang = Settings.subLang(context).takeIf { it != "off" } ?: "ar"
         val chosen = preferredSub?.takeIf { it in allSubs }
             ?: allSubs.firstOrNull { langOf(it) == wantLang } ?: allSubs.firstOrNull()
         val dir = File(context.cacheDir, "subs-utf8")
-        val fixed = withContext(Dispatchers.IO) { allSubs.map { OnlineSubs.normalized(it, dir, subOffset) } }
+        // In saver mode the stream restarts at txBase, so subtitles shift back by it.
+        val shift = subOffset - (if (tx) txBase else 0L)
+        val fixed = withContext(Dispatchers.IO) { allSubs.map { OnlineSubs.normalized(it, dir, shift) } }
         val configs = allSubs.mapIndexed { i, f ->
             MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(fixed[i]))
                 .setMimeType(subtitleMime(f))
@@ -276,13 +296,35 @@ fun PlayerScreen(
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subsOff)
             .setPreferredTextLanguage(chosen?.let { langOf(it) } ?: wantLang)
             .build()
-        val item = MediaItem.Builder().setUri(source.uri).setSubtitleConfigurations(configs).build()
         val wasPlaying = player.playWhenReady || player.mediaItemCount == 0
-        if (player.currentPosition > 0) lastPos = player.currentPosition
-        player.setMediaItem(item, lastPos)
+        if (tx) {
+            val sv = server!!
+            val item = MediaItem.Builder()
+                .setUri(ServerApi.txUrl(sv.hash, sv.file, profile, txBase / 1000.0))
+                .setMimeType(MimeTypes.VIDEO_MP2T)
+                .setSubtitleConfigurations(configs).build()
+            player.setMediaItem(item, 0)
+        } else {
+            val item = MediaItem.Builder().setUri(source.uri).setSubtitleConfigurations(configs).build()
+            if (player.currentPosition > 0 && !txWasOn) lastPos = player.currentPosition
+            player.setMediaItem(item, lastPos)
+        }
+        txWasOn = tx
         player.setPlaybackSpeed(speed)
         player.prepare()
         player.playWhenReady = wasPlaying
+    }
+
+    // Saver mode: make sure the server's shrinking service is there, and learn the video length.
+    LaunchedEffect(server, profile) {
+        val sv = server ?: return@LaunchedEffect
+        if (profile == "orig") return@LaunchedEffect
+        if (!ServerApi.saverAvailable()) {
+            saverOk = false
+            message = "«توفير الباقة» مش متركّب على السيرفر — شغال بالجودة الأصلية"
+            return@LaunchedEffect
+        }
+        if (txDuration == 0L) txDuration = ServerApi.duration(sv.hash, sv.file)
     }
 
     // Arabic subtitle from the internet if none came with the video.
@@ -352,7 +394,7 @@ fun PlayerScreen(
         }
         player.addListener(listener)
         onDispose {
-            Settings.savePosition(context, key, player.currentPosition, player.duration.coerceAtLeast(0))
+            Settings.savePosition(context, key, absPos(player), absDur(player))
             player.removeListener(listener)
             player.release()
         }
@@ -362,8 +404,8 @@ fun PlayerScreen(
     LaunchedEffect(player) {
         var n = 0
         while (true) {
-            position = player.currentPosition
-            duration = player.duration.coerceAtLeast(0)
+            position = absPos(player)
+            duration = absDur(player)
             if (position > 0) lastPos = position
             if (++n % 10 == 0 && position > 0) Settings.savePosition(context, key, position, duration)
             if (server != null && n % 4 == 0) runCatching {
@@ -371,7 +413,7 @@ fun PlayerScreen(
                     stats = "السيرفر: ${formatSpeed(st.speed.toLong())}  •  ${st.activePeers}/${st.totalPeers} مصدر"
                 }
                 // Show how far ahead the player has buffered from the server.
-                val d = player.duration
+                val d = if (isTx()) 0L else player.duration
                 if (d > 0) {
                     val upTo = (player.bufferedPosition.toDouble() / d * 120).toInt()
                     availability = BooleanArray(120) { it <= upTo }
@@ -526,13 +568,14 @@ fun PlayerScreen(
                 hint = hint,
                 onToggleControls = { controls = !controls; touchTick++ },
                 onTouch = { touchTick++ },
-                onPlayPause = { if (player.isPlaying) player.pause() else { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); player.play() }; touchTick++ },
+                onPlayPause = { if (player.isPlaying) player.pause() else { if (player.playbackState == Player.STATE_ENDED) { if (isTx()) txBase = 0 else player.seekTo(0) }; player.play() }; touchTick++ },
                 onSeekBy = { d ->
-                    player.seekTo((player.currentPosition + d).coerceIn(0, maxOf(0, player.duration)))
+                    val target = (absPos(player) + d).coerceIn(0, maxOf(0, absDur(player)))
+                    if (isTx()) txBase = target else player.seekTo(target)
                     hint = if (d > 0) "+10 ثواني" else "-10 ثواني"
                     touchTick++
                 },
-                onSeekTo = { player.seekTo(it); touchTick++ },
+                onSeekTo = { if (isTx()) txBase = it else player.seekTo(it); touchTick++ },
                 onVolume = { delta ->
                     val am = context.getSystemService(AudioManager::class.java)
                     val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -585,12 +628,17 @@ fun PlayerScreen(
             }
             Ornament()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (live || versions.size > 1) PillButton(Icons.Rounded.HighQuality, "الجودة ${versions.getOrNull(currentVersion)?.label?.substringBefore(" ") ?: ""}") { sheet = Sheet.Quality }
+                if (live || versions.size > 1) PillButton(
+                    Icons.Rounded.HighQuality,
+                    if (tx) "توفير ${profile}p" else "الجودة ${versions.getOrNull(currentVersion)?.label?.substringBefore(" ") ?: ""}",
+                    active = tx,
+                ) { sheet = Sheet.Quality }
                 PillButton(Icons.Rounded.ClosedCaption, if (subsOff) "الترجمة: مقفولة" else "الترجمة", active = !subsOff && allSubs.isNotEmpty()) { sheet = Sheet.Subs }
                 PillButton(Icons.Rounded.Language, "ترجمات من النت") { sheet = Sheet.Online }
                 PillButton(Icons.Rounded.Speed, String.format(Locale.US, "%.2gx", speed)) { sheet = Sheet.Speed }
                 if (live) PillButton(Icons.Rounded.SlowMotionVideo, "سلس", active = smooth) {
-                    lastPos = player.currentPosition
+                    lastPos = absPos(player)
+                    if (isTx()) txBase = lastPos
                     smooth = !smooth
                     message = if (smooth) "وضع التشغيل السلس شغال" else "رجع للوضع العادي"
                 }
@@ -608,7 +656,7 @@ fun PlayerScreen(
                     }
                     versions.forEachIndexed { i, v ->
                         Row(
-                            Modifier.fillMaxWidth().clickable(enabled = i != currentVersion) { onSwitchVersion(i, player.currentPosition) }.padding(vertical = 4.dp),
+                            Modifier.fillMaxWidth().clickable(enabled = i != currentVersion) { onSwitchVersion(i, absPos(player)) }.padding(vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(v.label.substringBefore(" ") + if (i == currentVersion) " — النسخة الحالية" else "", color = if (i == currentVersion) Accent else Ivory, fontSize = 15.sp)
@@ -710,11 +758,33 @@ fun PlayerScreen(
                             }
                         }
                     }
-                    Sheet.Quality -> QualitySheetContent(
+                    Sheet.Quality -> if (server != null) {
+                        SectionTitle("توفير الباقة")
+                        Text("السيرفر بيصغّر الفيديو قبل ما يبعتهولك", color = Muted, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        listOf("orig" to "الأصلية — بتسحب كتير", "480" to "موفّر 480p — حوالي 300 ميجا/ساعة", "360" to "موفّر جداً 360p — حوالي 150 ميجا/ساعة").forEach { (p, label) ->
+                            SheetRow(label, selected = (if (saverOk) profile else "orig") == p) {
+                                val at = absPos(player)
+                                saverOk = true
+                                if (p != "orig") txBase = at else lastPos = at
+                                profile = p
+                                Settings.setSaverProfile(context, p)
+                                sheet = Sheet.None
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        HorizontalDivider(color = Line)
+                        Spacer(Modifier.height(10.dp))
+                        QualitySheetContent(
+                            versions = versions, current = currentVersion,
+                            onPick = { i -> sheet = Sheet.None; if (i != currentVersion) onSwitchVersion(i, absPos(player)) },
+                            onAdd = { m -> sheet = Sheet.None; onAddVersion(m, absPos(player)) },
+                        )
+                    } else QualitySheetContent(
                         versions = versions,
                         current = currentVersion,
-                        onPick = { i -> sheet = Sheet.None; if (i != currentVersion) onSwitchVersion(i, player.currentPosition) },
-                        onAdd = { m -> sheet = Sheet.None; onAddVersion(m, player.currentPosition) },
+                        onPick = { i -> sheet = Sheet.None; if (i != currentVersion) onSwitchVersion(i, absPos(player)) },
+                        onAdd = { m -> sheet = Sheet.None; onAddVersion(m, absPos(player)) },
                     )
                     else -> {}
                 }
