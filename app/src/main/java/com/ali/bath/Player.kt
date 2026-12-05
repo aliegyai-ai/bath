@@ -68,6 +68,8 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.CaptionStyleCompat
@@ -226,7 +228,10 @@ fun PlayerScreen(
                 if (smooth) 8_000 else 1_500,
                 if (smooth) 15_000 else 3_000,
             ).build()
-        ExoPlayer.Builder(context)
+        val renderers = NextRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderers)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(RoutingDataSource.Factory(context, stream)))
             .setSeekBackIncrementMs(10_000)
@@ -301,6 +306,10 @@ fun PlayerScreen(
                 }
                 textTracks = list(C.TRACK_TYPE_TEXT, "ترجمة")
                 audioTracks = list(C.TRACK_TYPE_AUDIO, "صوت")
+                val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (audioGroups.isNotEmpty() && audioGroups.none { g -> (0 until g.length).any { g.isTrackSupported(it) } }) {
+                    message = "صوت الفيديو ده بصيغة مش مدعومة على جهازك"
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {

@@ -4,7 +4,7 @@ plugins {
 }
 
 val libtorrentVersion = "2.1.0-39"
-val media3Version = "1.9.0"
+val media3Version = "1.11.1"
 
 android {
     namespace = "com.ali.bath"
@@ -19,7 +19,7 @@ android {
         versionCode = System.getProperty("versionCodeOverride")?.toInt() ?: 1
         versionName = System.getProperty("versionNameOverride") ?: "0.1"
         ndk {
-            abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            abiFilters += setOf("arm64-v8a", "x86_64")
         }
     }
 
@@ -74,9 +74,10 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-transformer:$media3Version")
     implementation("androidx.media3:media3-effect:$media3Version")
+    // FFmpeg audio decoders (AC3, E-AC3, DTS, TrueHD…) that Android's own player lacks
+    implementation("io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.19.0")
 
     implementation("org.libtorrent4j:libtorrent4j:$libtorrentVersion")
     implementation("org.libtorrent4j:libtorrent4j-android-arm64:$libtorrentVersion")
-    implementation("org.libtorrent4j:libtorrent4j-android-arm:$libtorrentVersion")
     implementation("org.libtorrent4j:libtorrent4j-android-x86_64:$libtorrentVersion")
 }
