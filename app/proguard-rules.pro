@@ -2,3 +2,6 @@
 -keep class org.libtorrent4j.** { *; }
 -keep class org.libtorrent4j.swig.** { *; }
 -dontwarn org.libtorrent4j.**
+-keep class com.wireguard.** { *; }
+-keep class io.github.anilbeesetti.** { *; }
+-dontwarn com.wireguard.**

@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +63,8 @@ sealed interface Input {
     data class TorrentFile(val uri: Uri) : Input
     /** A video file opened from another app. */
     data class Video(val uri: Uri, val type: String?) : Input
+    /** A .torrent file fetched by the browser. */
+    class TorrentBytes(val bytes: ByteArray, val name: String) : Input
 }
 
 enum class Tab { Home, Downloads, Library, Settings }
@@ -79,9 +82,21 @@ sealed interface Screen {
     data class Failed(val message: String) : Screen
     data class DlPick(val info: TorrentInfo, val bytes: ByteArray) : Screen
     data class Images(val uris: List<Uri>, val start: Int) : Screen
+    class Browse(val state: BrowseState) : Screen
 }
 
 class MainActivity : ComponentActivity() {
+
+    private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        if (r.resultCode == RESULT_OK) lifecycleScope.launch { Vpn.up(applicationContext) }
+        else Vpn.state.value = VpnState.Failed("محتاج توافق على إذن الـ VPN")
+    }
+
+    /** Turns the VPN on, asking Android's permission the first time. */
+    fun startVpn() {
+        val ask = android.net.VpnService.prepare(this)
+        if (ask == null) lifecycleScope.launch { Vpn.up(applicationContext) } else vpnPermission.launch(ask)
+    }
 
     private val incoming = MutableStateFlow<Input?>(null)
     private val openLibrary = MutableStateFlow(false)
@@ -92,11 +107,14 @@ class MainActivity : ComponentActivity() {
         TorrentEngine.init(applicationContext)
         Settings.init(applicationContext)
         Downloads.init(applicationContext)
+        Sites.init(applicationContext)
+        Vpn.activityAlive = true
+        if (Settings.vpnAuto(this) && !Vpn.isEmulator) startVpn()
         if (Downloads.hasActive()) DownloadService.start(applicationContext)
         handleIntent(intent)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                BathTheme { App(incoming, openLibrary, openDownloads, ::resetWindow) }
+                BathTheme { App(incoming, openLibrary, openDownloads, ::resetWindow, ::startVpn) }
             }
         }
     }
@@ -141,7 +159,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (isFinishing) TorrentEngine.wipeAllUnfinished()
+        Vpn.activityAlive = false
+        if (isFinishing) { TorrentEngine.wipeAllUnfinished(); Vpn.downIfIdle() }
     }
 }
 
@@ -155,7 +174,13 @@ private fun versionLabel(f: TorrentFileEntry, all: List<TorrentFileEntry>): Stri
 }
 
 @Composable
-fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolean>, openDownloads: MutableStateFlow<Boolean>, resetWindow: () -> Unit) {
+fun App(
+    incoming: MutableStateFlow<Input?>,
+    openLibrary: MutableStateFlow<Boolean>,
+    openDownloads: MutableStateFlow<Boolean>,
+    resetWindow: () -> Unit,
+    startVpn: () -> Unit,
+) {
     var screen by remember { mutableStateOf<Screen>(Screen.Main(Tab.Home)) }
     var askClose by remember { mutableStateOf<ActiveStream?>(null) }
     var lastTab by remember { mutableStateOf(Tab.Home) }
@@ -165,6 +190,9 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
     val wantLibrary by openLibrary.collectAsState()
     val wantDownloads by openDownloads.collectAsState()
     var showNewDl by remember { mutableStateOf(false) }
+    var browse by remember { mutableStateOf<BrowseState?>(null) }
+    var askTorrent by remember { mutableStateOf<Input?>(null) }
+    var addSite by remember { mutableStateOf(false) }
     val infoCache = remember { mutableMapOf<Input, TorrentInfo>() }
 
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -180,6 +208,7 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
                     is Input.TorrentFile -> context.contentResolver.openInputStream(input.uri)
                         ?.use { TorrentEngine.parseTorrent(it.readBytes()) }
                     is Input.Video -> null
+                    is Input.TorrentBytes -> TorrentEngine.parseTorrent(input.bytes)
                 }
             }.getOrNull()
         }?.also { infoCache[input] = it }
@@ -206,12 +235,14 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
         }
         scope.launch {
             screen = Screen.Loading(if (input is Input.Magnet) "بيجيب بيانات التورنت…" else "بيقرأ ملف التورنت…")
+            Vpn.awaitReady(context)
             val bytes = withContext(Dispatchers.IO) {
                 runCatching {
                     when (input) {
                         is Input.Magnet -> TorrentEngine.fetchMagnetBytes(input.uri)
                         is Input.TorrentFile -> context.contentResolver.openInputStream(input.uri)?.use { it.readBytes() }
                         is Input.Video -> null
+                        is Input.TorrentBytes -> input.bytes
                     }
                 }.getOrNull()
             }
@@ -250,6 +281,7 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
             screen = Screen.Loading(
                 if (input is Input.Magnet) "بيدوّر على مصادر ويجيب بيانات التورنت…" else "بيقرأ ملف التورنت…"
             )
+            Vpn.awaitReady(context)
             val info = loadInfo(input)
             if (info == null) {
                 screen = Screen.Failed("معرفتش أجيب بيانات التورنت. اتأكد من الرابط أو إن فيه ناس بتشاركه (Seeders) وجرّب تاني.")
@@ -313,7 +345,22 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
     fun goMain(tab: Tab = lastTab) {
         stopCurrent()
         resetWindow()
-        screen = Screen.Main(tab)
+        val b = browse
+        screen = if (b != null && tab == lastTab && tab == Tab.Home) Screen.Browse(b) else Screen.Main(tab)
+    }
+
+    fun openBrowse(state: BrowseState) { browse = state; screen = Screen.Browse(state) }
+    fun closeBrowse() { browse = null; screen = Screen.Main(Tab.Home) }
+
+    /** The smart bar: a magnet plays, an address opens, anything else searches your sites. */
+    fun smartSubmit(text: String) {
+        val t = text.trim()
+        val magnet = findMagnet(t)
+        when {
+            magnet != null -> askTorrent = Input.Magnet(magnet)
+            t.startsWith("http://") || t.startsWith("https://") || Regex("""^[\w-]+(\.[\w-]+)+(/\S*)?$""").matches(t) -> openBrowse(browseUrl(t))
+            t.isNotBlank() -> openBrowse(browseSearch(t, Sites.list.value))
+        }
     }
 
     fun closePlayer(p: Screen.Playing) {
@@ -362,6 +409,10 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
                     when (s.tab) {
                         Tab.Home -> HomeScreen(
                             onSubmit = ::open,
+                            onSmart = ::smartSubmit,
+                            onOpenSite = { site -> openBrowse(browseUrl(site.home, site)) },
+                            onAddSite = { addSite = true },
+                            onVpn = startVpn,
                             onLibrary = { screen = Screen.Main(Tab.Library) },
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
                         )
@@ -426,6 +477,15 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
                     screen = Screen.Main(Tab.Downloads)
                 }
             }
+            is Screen.Browse -> {
+                BrowseScreen(
+                    state = s.state,
+                    onClose = ::closeBrowse,
+                    onNewSearch = { q -> smartSubmit(q) },
+                    onMagnet = { m -> askTorrent = Input.Magnet(m) },
+                    onTorrentBytes = { b, n -> askTorrent = Input.TorrentBytes(b, n) },
+                )
+            }
             is Screen.Images -> {
                 BackHandler { screen = Screen.Main(Tab.Downloads) }
                 ImageViewer(s.uris, s.start) { screen = Screen.Main(Tab.Downloads) }
@@ -434,6 +494,35 @@ fun App(incoming: MutableStateFlow<Input?>, openLibrary: MutableStateFlow<Boolea
     }
 
     if (showNewDl) NewDownloadDialog(onDismiss = { showNewDl = false }, onSubmit = ::newDownload)
+
+    if (addSite) AddSiteManualDialog(onDismiss = { addSite = false }) { url ->
+        addSite = false
+        openBrowse(browseUrl(url))
+    }
+
+    askTorrent?.let { input ->
+        @kotlin.OptIn(ExperimentalMaterial3Api::class)
+        ModalBottomSheet(onDismissRequest = { askTorrent = null }, containerColor = Bg, contentColor = Ivory) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("لقيت تورنت", fontFamily = Ruqaa, fontSize = 24.sp, color = Accent)
+                Text(
+                    when (input) {
+                        is Input.TorrentBytes -> input.name
+                        is Input.Magnet -> Regex("dn=([^&]+)").find(input.uri)?.groupValues?.get(1)?.let { Uri.decode(it).replace('+', ' ') } ?: "رابط ماجنت"
+                        else -> ""
+                    },
+                    color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                )
+                Button(onClick = { askTorrent = null; open(input) }, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(12.dp)) {
+                    Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text("شغّل دلوقتي", fontSize = 17.sp)
+                }
+                OutlinedButton(onClick = { askTorrent = null; newDownload(input) }, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(12.dp)) {
+                    Icon(Icons.Rounded.Download, null, tint = Accent); Spacer(Modifier.width(8.dp)); Text("حمّل (صور، كتب، أي ملفات)", fontSize = 16.sp, color = Ivory)
+                }
+            }
+        }
+    }
 
     askClose?.let { stream ->
         val pct = ((stream.status()?.progress() ?: 0f) * 100).toInt()
@@ -520,70 +609,87 @@ private fun greeting(): String {
 }
 
 @Composable
-fun HomeScreen(onSubmit: (Input) -> Unit, onLibrary: () -> Unit, onPlay: (LibraryItem) -> Unit) {
+fun HomeScreen(
+    onSubmit: (Input) -> Unit,
+    onSmart: (String) -> Unit,
+    onOpenSite: (Site) -> Unit,
+    onAddSite: () -> Unit,
+    onVpn: () -> Unit,
+    onLibrary: () -> Unit,
+    onPlay: (LibraryItem) -> Unit,
+) {
     val context = LocalContext.current
-    var link by rememberSaveable { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var text by rememberSaveable { mutableStateOf("") }
     val bg by TorrentEngine.background.collectAsState()
+    val vpn by Vpn.state.collectAsState()
     var items by remember { mutableStateOf(Library.items()) }
     LaunchedEffect(Unit) { while (true) { delay(3000); items = Library.items() } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { onSubmit(Input.TorrentFile(it)) }
     }
     val tablet = isTablet()
+    val isMagnet = findMagnet(text) != null
 
     Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 620.dp).fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
+            Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
                 .padding(horizontal = 22.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(greeting(), color = Muted, fontSize = 14.sp)
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Emblem(if (tablet) 96.dp else 78.dp)
-                Text("بث", fontFamily = Ruqaa, fontSize = if (tablet) 60.sp else 50.sp, color = Accent, lineHeight = 64.sp)
-                Ornament()
-                Text("اتفرّج على طول… من غير ما يتحفظ", color = Muted, fontSize = 15.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(greeting(), color = Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                VpnBadge(onClick = {
+                    if (vpn == VpnState.On) Vpn.down() else onVpn()
+                })
             }
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Emblem(if (tablet) 92.dp else 74.dp)
+                Text("بث", fontFamily = Ruqaa, fontSize = if (tablet) 58.sp else 48.sp, color = Accent, lineHeight = 62.sp)
+                Ornament()
+            }
+
+            // One smart bar: search your sites, open an address, or play a magnet link.
             OutlinedTextField(
-                value = link,
-                onValueChange = { link = it; error = null },
+                value = text,
+                onValueChange = { text = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("رابط الماجنت") },
-                placeholder = { Text("magnet:?xt=urn:btih:…", color = Muted) },
-                textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr, fontSize = 14.sp),
+                placeholder = { Text("دوّر في مواقعك، أو حط رابط ماجنت أو عنوان موقع", color = Muted, fontSize = 14.sp) },
+                leadingIcon = { Icon(if (isMagnet) Icons.Rounded.Link else Icons.Rounded.Search, null, tint = Accent) },
+                trailingIcon = {
+                    Row {
+                        IconButton(onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            text = findMagnet(clip) ?: clip
+                        }) { Icon(Icons.Rounded.ContentPaste, "لصق", tint = Muted) }
+                        IconButton(onClick = { picker.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*")) }) {
+                            Icon(Icons.Rounded.FileOpen, "ملف تورنت", tint = Muted)
+                        }
+                    }
+                },
+                textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content, fontSize = 15.sp),
                 maxLines = 3,
-                shape = RoundedCornerShape(12.dp),
-                isError = error != null,
-                supportingText = error?.let { { Text(it) } },
+                shape = RoundedCornerShape(28.dp),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { onSmart(text) }),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Accent, unfocusedBorderColor = Line,
                     focusedContainerColor = Card, unfocusedContainerColor = Card,
                 ),
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlineAction(Icons.Rounded.ContentPaste, "لصق", Modifier.weight(1f)) {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                    link = findMagnet(text) ?: text
-                    error = null
-                }
-                OutlineAction(Icons.Rounded.FileOpen, "ملف تورنت", Modifier.weight(1f)) {
-                    picker.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*"))
-                }
-            }
             Button(
-                onClick = {
-                    val magnet = findMagnet(link.trim())
-                    if (magnet == null) error = "ده مش رابط ماجنت صحيح" else onSubmit(Input.Magnet(magnet))
-                },
-                modifier = Modifier.fillMaxWidth().height(58.dp),
+                onClick = { onSmart(text) },
+                enabled = text.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(12.dp),
             ) {
-                Text("شغّل", fontFamily = Ruqaa, fontSize = 22.sp)
+                Icon(if (isMagnet) Icons.Rounded.PlayArrow else Icons.Rounded.TravelExplore, null)
                 Spacer(Modifier.width(10.dp))
-                Icon(Icons.Rounded.PlayArrow, null)
+                Text(if (isMagnet) "شغّل أو حمّل" else "دوّر في كل مواقعي", fontFamily = Ruqaa, fontSize = 20.sp)
             }
+
+            SectionTitle("مواقعي")
+            SitesRow(onOpen = onOpenSite, onAdd = onAddSite)
 
             if (bg.isNotEmpty()) {
                 Row(
@@ -616,12 +722,30 @@ fun HomeScreen(onSubmit: (Input) -> Unit, onLibrary: () -> Unit, onPlay: (Librar
                     }
                 }
             }
-            Text(
-                "اللي بتتفرج عليه بيتمسح أول ما تقفله، إلا لو اخترت تحفظه في مكتبتي.",
-                color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
+}
+
+/** "Add site": type its address, it opens in the browser, then ⭐ saves it. */
+@Composable
+fun AddSiteManualDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Bg,
+        title = { Text("ضيف موقع", fontFamily = Ruqaa) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("1) اكتب عنوان الموقع وهيفتح في المتصفح.\n2) دوّر فيه على أي كلمة.\n3) دوس ⭐ فوق — وكده بقى من مواقع البحث بتاعتك.", color = Muted, fontSize = 13.sp)
+                OutlinedTextField(
+                    value = url, onValueChange = { url = it }, singleLine = true, placeholder = { Text("example.com") },
+                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                )
+            }
+        },
+        confirmButton = { Button(onClick = { if (url.isNotBlank()) onOpen(url.trim()) }, shape = RoundedCornerShape(12.dp)) { Text("افتحه") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
+    )
 }
 
 @Composable
@@ -812,6 +936,7 @@ fun SettingsScreen() {
     fun changed() { tick++ }
     var editKey by remember { mutableStateOf(false) }
     var editOsKey by remember { mutableStateOf(false) }
+    var editWg by remember { mutableStateOf(false) }
     var cacheSize by remember { mutableLongStateOf(0L) }
     var libSize by remember { mutableLongStateOf(0L) }
     LaunchedEffect(tick) {
@@ -896,6 +1021,43 @@ fun SettingsScreen() {
                     }
                 }
 
+                SettingsGroup("الـ VPN", Icons.Rounded.VpnLock) {
+                    val vs by Vpn.state.collectAsState()
+                    SwitchRow("VPN تلقائي", "بيشتغل لما تفتح «بث» ويقف لما تقفله — ولنت «بث» بس", Settings.vpnAuto(context)) {
+                        Settings.setVpnAuto(context, it); changed()
+                        if (it) (context as? MainActivity)?.startVpn() else Vpn.down()
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("الحالة")
+                            Text(
+                                when (val v = vs) {
+                                    VpnState.On -> "شغال ✓ — " + (if (Settings.wgConfig(context).isBlank()) "Cloudflare WARP" else "إعداداتك الخاصة")
+                                    VpnState.Connecting -> "بيتوصل…"
+                                    VpnState.Off -> "مقفول"
+                                    is VpnState.Failed -> "معرفش يشتغل: ${v.reason}"
+                                },
+                                color = if (vs == VpnState.On) Accent else Muted, fontSize = 12.sp,
+                            )
+                        }
+                        TextButton(onClick = { if (vs == VpnState.On) Vpn.down() else (context as? MainActivity)?.startVpn() }) {
+                            Text(if (vs == VpnState.On) "اقفله" else "شغّله", color = Accent)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("إعدادات WireGuard خاصة")
+                            Text(if (Settings.wgConfig(context).isBlank()) "مش مستخدمة — شغال بـ WARP المجاني" else "مستخدمة ✓", color = Muted, fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { editWg = true }) { Text("تعديل", color = Accent) }
+                    }
+                    TextButton(onClick = {
+                        Vpn.down(); Vpn.resetWarp(context)
+                        if (Settings.vpnAuto(context)) (context as? MainActivity)?.startVpn()
+                        changed()
+                    }) { Text("اعمل حساب WARP جديد (لو الـ VPN مش شغال)", color = Muted, fontSize = 13.sp) }
+                }
+
                 SettingsGroup("التخزين", Icons.Rounded.Storage) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -923,6 +1085,32 @@ fun SettingsScreen() {
         }
     }
 
+    if (editWg) {
+        var conf by remember { mutableStateOf(Settings.wgConfig(context)) }
+        AlertDialog(
+            onDismissRequest = { editWg = false },
+            containerColor = Bg,
+            title = { Text("إعدادات WireGuard", fontFamily = Ruqaa) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("الصق ملف الإعدادات (.conf) اللي بيدّيهولك أي VPN بيدعم WireGuard. سيبه فاضي عشان يرجع لـ WARP المجاني.", color = Muted, fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = conf, onValueChange = { conf = it }, minLines = 6, maxLines = 12,
+                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr, fontSize = 12.sp),
+                        placeholder = { Text("[Interface]\nPrivateKey = …") },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    Settings.setWgConfig(context, conf); editWg = false; Vpn.down()
+                    if (Settings.vpnAuto(context)) (context as? MainActivity)?.startVpn()
+                    changed()
+                }) { Text("حفظ", color = Accent) }
+            },
+            dismissButton = { TextButton(onClick = { editWg = false }) { Text("إلغاء") } },
+        )
+    }
     if (editOsKey) KeyDialog("مفتاح OpenSubtitles", Settings.osKey(context), onSave = { Settings.setOsKey(context, it); editOsKey = false; changed() }) { editOsKey = false }
     if (editKey) {
         var key by remember { mutableStateOf(Settings.subdlKey(context)) }

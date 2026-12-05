@@ -75,6 +75,7 @@ class DownloadService : Service() {
             delay(2000)
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        Vpn.downIfIdle()
         stopSelf()
     }
 

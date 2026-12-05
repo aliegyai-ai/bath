@@ -51,6 +51,22 @@ object Settings {
     fun wifiOnly(c: Context): Boolean = prefs(c).getBoolean("wifi_only", false)
     fun setWifiOnly(c: Context, v: Boolean) = prefs(c).edit().putBoolean("wifi_only", v).apply()
 
+    // VPN
+    fun vpnAuto(c: Context): Boolean = prefs(c).getBoolean("vpn_auto", true)
+    fun setVpnAuto(c: Context, v: Boolean) = prefs(c).edit().putBoolean("vpn_auto", v).apply()
+    fun wgConfig(c: Context): String = prefs(c).getString("wg_conf", "").orEmpty()
+    fun setWgConfig(c: Context, v: String) = prefs(c).edit().putString("wg_conf", v.trim()).apply()
+    fun warpConfig(c: Context): String = prefs(c).getString("warp_conf", "").orEmpty()
+    fun setWarpConfig(c: Context, v: String) = prefs(c).edit().putString("warp_conf", v).apply()
+
+    // Browser
+    fun sitesJson(c: Context): String? = prefs(c).getString("sites", null)
+    fun setSitesJson(c: Context, v: String) = prefs(c).edit().putString("sites", v).apply()
+    fun desktopMode(c: Context): Boolean = prefs(c).getBoolean("desktop", false)
+    fun setDesktopMode(c: Context, v: Boolean) = prefs(c).edit().putBoolean("desktop", v).apply()
+    fun stayOnSite(c: Context): Boolean = prefs(c).getBoolean("stay_on_site", true)
+    fun setStayOnSite(c: Context, v: Boolean) = prefs(c).edit().putBoolean("stay_on_site", v).apply()
+
     // Resume positions, keyed by file name + size
     fun position(c: Context, key: String): Long = prefs(c).getLong("pos:$key", 0L)
     fun duration(c: Context, key: String): Long = prefs(c).getLong("dur:$key", 0L)
