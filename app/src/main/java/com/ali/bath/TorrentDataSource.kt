@@ -8,6 +8,7 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -136,7 +137,17 @@ class RoutingDataSource(private val context: android.content.Context, private va
 
     override fun open(dataSpec: DataSpec): Long {
         val isTorrent = stream != null && dataSpec.uri.path == stream.file.absolutePath
-        val ds: DataSource = if (isTorrent) TorrentDataSource(stream!!) else DefaultDataSource(context, false)
+        val scheme = dataSpec.uri.scheme
+        val ds: DataSource = when {
+            isTorrent -> TorrentDataSource(stream!!)
+            // Streaming from the user's own TorrServer (needs the login)
+            scheme == "http" || scheme == "https" -> DefaultHttpDataSource.Factory()
+                .setDefaultRequestProperties(mapOf("Authorization" to ServerApi.authHeader))
+                .setConnectTimeoutMs(20_000).setReadTimeoutMs(60_000)
+                .setAllowCrossProtocolRedirects(true)
+                .createDataSource()
+            else -> DefaultDataSource(context, false)
+        }
         listeners.forEach { ds.addTransferListener(it) }
         current = ds
         return ds.open(dataSpec)

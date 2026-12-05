@@ -64,6 +64,8 @@ sealed interface Input {
     data class Video(val uri: Uri, val type: String?) : Input
     /** A .torrent file fetched by the browser. */
     class TorrentBytes(val bytes: ByteArray, val name: String) : Input
+    /** A torrent already on the user's TorrServer. */
+    data class ServerHash(val hash: String) : Input
 }
 
 enum class Tab { Home, Downloads, Library, Settings }
@@ -80,6 +82,8 @@ sealed interface Screen {
     ) : Screen
     data class Failed(val message: String) : Screen
     data class DlPick(val info: TorrentInfo, val bytes: ByteArray) : Screen
+    class ServerPick(val hash: String, val files: List<ServerFile>) : Screen
+    class DlPickServer(val hash: String, val name: String, val files: List<ServerFile>) : Screen
     data class Images(val uris: List<Uri>, val start: Int) : Screen
     class Browse(val state: BrowseState) : Screen
 }
@@ -94,6 +98,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         TorrentEngine.init(applicationContext)
         Settings.init(applicationContext)
+        ServerApi.init(applicationContext)
         Downloads.init(applicationContext)
         Sites.init(applicationContext)
         if (Downloads.hasActive()) DownloadService.start(applicationContext)
@@ -176,6 +181,7 @@ fun App(
     var showNewDl by remember { mutableStateOf(false) }
     var browse by remember { mutableStateOf<BrowseState?>(null) }
     var askTorrent by remember { mutableStateOf<Input?>(null) }
+    var askServerClose by remember { mutableStateOf<PlaySource.Server?>(null) }
     var addSite by remember { mutableStateOf(false) }
     val infoCache = remember { mutableMapOf<Input, TorrentInfo>() }
 
@@ -191,12 +197,43 @@ fun App(
                     is Input.Magnet -> TorrentEngine.fetchMagnet(input.uri)
                     is Input.TorrentFile -> context.contentResolver.openInputStream(input.uri)
                         ?.use { TorrentEngine.parseTorrent(it.readBytes()) }
-                    is Input.Video -> null
+                    is Input.Video, is Input.ServerHash -> null
                     is Input.TorrentBytes -> TorrentEngine.parseTorrent(input.bytes)
                 }
             }.getOrNull()
         }?.also { infoCache[input] = it }
     }
+
+    // ───── the user's own TorrServer ─────
+    fun serverSubs(hash: String) = java.io.File(context.getExternalFilesDir(null) ?: context.filesDir, "server-subs/$hash")
+
+    fun serverVersions(hash: String, files: List<ServerFile>): List<Version> = files.map { f ->
+        val q = qualityOf(f.name) ?: "الأصلية"
+        val same = files.count { (qualityOf(it.name) ?: "الأصلية") == q }
+        Version(if (same > 1) "$q • ${formatSize(f.size)}" else "$q (${formatSize(f.size)})", Input.ServerHash(hash), f.id)
+    }
+
+    fun playServer(hash: String, file: ServerFile, versions: List<Version>, current: Int, pos: Long): Screen =
+        Screen.Playing(PlaySource.Server(hash, file, serverSubs(hash)), versions, current.coerceAtLeast(0), pos)
+
+    fun videosOf(files: List<ServerFile>) = files
+        .filter { it.name.substringAfterLast('.', "").lowercase() in VIDEO_EXT && !it.name.contains("sample", true) }
+        .ifEmpty { files.filter { it.name.substringAfterLast('.', "").lowercase() in VIDEO_EXT } }
+        .sortedWith(compareByDescending<ServerFile> { qualityRank(qualityOf(it.name)) }.thenByDescending { it.size })
+
+    /** Hands the torrent to the server; returns its hash (null = couldn't). */
+    suspend fun toServer(input: Input): String? = runCatching {
+        when (input) {
+            is Input.Magnet -> ServerApi.addMagnet(input.uri)
+            is Input.TorrentBytes -> ServerApi.addTorrentFile(input.bytes, input.name)
+            is Input.TorrentFile -> {
+                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(input.uri)?.use { it.readBytes() } }
+                bytes?.let { ServerApi.addTorrentFile(it, "torrent") }
+            }
+            is Input.ServerHash -> input.hash
+            is Input.Video -> null
+        }
+    }.getOrNull()
 
     fun externalVideo(uri: Uri): Screen {
         var name = "video"
@@ -211,8 +248,7 @@ fun App(
     }
 
     /** New general download: fetch the torrent, then let the user pick files. */
-    fun newDownload(input: Input) {
-        showNewDl = false
+    fun newDownloadLocal(input: Input) {
         if (Settings.wifiOnly(context) && Settings.isMetered(context)) {
             screen = Screen.Failed("انت على بيانات الموبايل، والتحميل مسموح على الواي فاي بس.\nتقدر تغيّر ده من الإعدادات.")
             return
@@ -224,7 +260,7 @@ fun App(
                     when (input) {
                         is Input.Magnet -> TorrentEngine.fetchMagnetBytes(input.uri)
                         is Input.TorrentFile -> context.contentResolver.openInputStream(input.uri)?.use { it.readBytes() }
-                        is Input.Video -> null
+                        is Input.Video, is Input.ServerHash -> null
                         is Input.TorrentBytes -> input.bytes
                     }
                 }.getOrNull()
@@ -236,10 +272,27 @@ fun App(
         }
     }
 
+    fun newDownload(input: Input) {
+        showNewDl = false
+        if (Settings.serverOn(context)) {
+            scope.launch {
+                screen = Screen.Loading("بيبعت للسيرفر…")
+                if (!ServerApi.reachable()) { toast("السيرفر مش متاح — هيتحمّل من الموبايل"); newDownloadLocal(input); return@launch }
+                val hash = toServer(input)
+                val st = hash?.let { ServerApi.waitForFiles(it) }
+                screen = if (hash == null || st == null) Screen.Failed("السيرفر معرفش يجيب بيانات التورنت.")
+                else Screen.DlPickServer(hash, st.title, st.files)
+            }
+            return
+        }
+        newDownloadLocal(input)
+    }
+
     fun playDownloadVideo(t: DlTask, f: DlFile) {
         val uri = f.uri?.let { Uri.parse(it) }
         screen = when {
             t.done && uri != null -> externalVideo(uri)
+            t.server -> playServer(t.hash, ServerFile(f.index, f.path, f.size), listOf(Version("الأصلية", Input.ServerHash(t.hash), f.index)), 0, 0)
             else -> TorrentEngine.streamFromDownload(t, f)?.let {
                 Screen.Playing(PlaySource.Torrent(it), listOf(Version("الأصلية", Input.Magnet(""), null)), 0)
             } ?: run { toast("التحميل ده متوقف — كمّله الأول"); screen }
@@ -254,7 +307,7 @@ fun App(
     fun versionsOf(input: Input, files: List<TorrentFileEntry>) =
         files.map { Version(versionLabel(it, files), input, it.index) }
 
-    fun open(input: Input) {
+    fun openLocal(input: Input) {
         if (input is Input.Video) { screen = externalVideo(input.uri); return }
         if (Settings.wifiOnly(context) && Settings.isMetered(context)) {
             screen = Screen.Failed("انت على بيانات الموبايل، والتحميل مسموح على الواي فاي بس.\nتقدر تغيّر ده من الإعدادات.")
@@ -285,6 +338,31 @@ fun App(
         }
     }
 
+    fun open(input: Input) {
+        if (!Settings.serverOn(context) || input is Input.Video) { openLocal(input); return }
+        scope.launch {
+            screen = Screen.Loading("بيبعت للسيرفر…")
+            if (!ServerApi.reachable()) {
+                toast("السيرفر مش متاح — شغال من الموبايل")
+                openLocal(input); return@launch
+            }
+            val hash = toServer(input)
+            if (hash == null) { toast("السيرفر مقبلش التورنت — شغال من الموبايل"); openLocal(input); return@launch }
+            screen = Screen.Loading("السيرفر بيجيب بيانات التورنت…")
+            val st = ServerApi.waitForFiles(hash)
+            if (st == null) { screen = Screen.Failed("السيرفر ملقاش بيانات التورنت. ممكن مفيش ناس بتشاركه دلوقتي."); return@launch }
+            val videos = videosOf(st.files)
+            val versions = serverVersions(hash, videos)
+            val pref = Settings.qualityPref(context)
+            screen = when {
+                videos.isEmpty() -> Screen.Failed("التورنت ده مفيهوش فيديو. لو فيه صور أو كتب، حمّله من «التحميلات».")
+                videos.size == 1 || pref == "best" -> playServer(hash, videos[0], versions, 0, 0)
+                pref == "smallest" -> videos.minBy { it.size }.let { f -> playServer(hash, f, versions, versions.indexOfFirst { it.fileIndex == f.id }, 0) }
+                else -> Screen.ServerPick(hash, videos)
+            }
+        }
+    }
+
     fun stopCurrent() {
         (screen as? Screen.Playing)?.let { p -> (p.source as? PlaySource.Torrent)?.let { TorrentEngine.stopAndWipe(it.stream) } }
     }
@@ -292,6 +370,15 @@ fun App(
     fun switchTo(versions: List<Version>, index: Int, pos: Long) {
         val v = versions[index]
         stopCurrent()
+        val sv = v.input as? Input.ServerHash
+        if (sv != null) {
+            scope.launch {
+                screen = Screen.Loading("بيجهّز جودة ${v.label}…")
+                val f = ServerApi.get(sv.hash)?.files?.firstOrNull { it.id == v.fileIndex }
+                screen = if (f == null) Screen.Failed("معرفتش أجيب النسخة دي من السيرفر.") else playServer(sv.hash, f, versions, index, pos)
+            }
+            return
+        }
         scope.launch {
             screen = Screen.Loading("بيجهّز جودة ${v.label}…")
             val info = loadInfo(v.input)
@@ -307,6 +394,21 @@ fun App(
 
     fun addVersion(current: Screen.Playing, magnet: String, pos: Long) {
         val input = Input.Magnet(magnet)
+        if (current.source is PlaySource.Server) {
+            scope.launch {
+                screen = Screen.Loading("السيرفر بيجيب النسخة الجديدة…")
+                val hash = toServer(input)
+                val st = hash?.let { ServerApi.waitForFiles(it) }
+                val vids = st?.let { videosOf(it.files) }.orEmpty()
+                if (hash == null || vids.isEmpty()) {
+                    toast("معرفتش أجيب النسخة دي، رجعتلك للنسخة اللي كنت بتتفرج عليها")
+                    switchTo(current.versions, current.current, pos); return@launch
+                }
+                val nv = (current.versions + serverVersions(hash, vids)).sortedByDescending { qualityRank(qualityOf(it.label)) }
+                screen = playServer(hash, vids[0], nv, nv.indexOfFirst { it.input == Input.ServerHash(hash) && it.fileIndex == vids[0].id }, pos)
+            }
+            return
+        }
         scope.launch {
             stopCurrent()
             screen = Screen.Loading("بيجيب النسخة الجديدة…")
@@ -349,6 +451,11 @@ fun App(
         val src = p.source
         if (src is PlaySource.Local) { goMain(Tab.Library); return }
         if (src is PlaySource.External) { goMain(); return }
+        if (src is PlaySource.Server) {
+            // Playing a file of a server download from the Downloads tab: just go back there.
+            if (Downloads.tasks.value.any { it.hash == src.hash && it.server && !it.library && !it.done }) { goMain(Tab.Downloads); return }
+            askServerClose = src; return
+        }
         val stream = (src as PlaySource.Torrent).stream
         if (Downloads.isDownloadHandle(stream.handle)) { goMain(Tab.Downloads); return }
         if (stream.isComplete()) {
@@ -437,7 +544,7 @@ fun App(
                             screen = Screen.Failed(it)
                         },
                         onBack = { closePlayer(s) },
-                        pausedByDialog = askClose != null,
+                        pausedByDialog = askClose != null || askServerClose != null,
                     )
                 }
             }
@@ -445,9 +552,27 @@ fun App(
                 BackHandler { goMain() }
                 FailedScreen(s.message) { goMain() }
             }
+            is Screen.ServerPick -> {
+                BackHandler { goMain() }
+                PickScreen(s.files.map { TorrentFileEntry(it.id, it.name, it.size) }, onBack = { goMain() }) { file ->
+                    val versions = serverVersions(s.hash, s.files)
+                    val f = s.files.first { it.id == file.index }
+                    screen = playServer(s.hash, f, versions, versions.indexOfFirst { it.fileIndex == f.id }, 0)
+                }
+            }
+            is Screen.DlPickServer -> {
+                BackHandler { goMain(Tab.Downloads) }
+                DlPickScreen(s.name, s.files.map { DlFile(it.id, it.path, it.size) }, onBack = { goMain(Tab.Downloads) }) { sel ->
+                    Downloads.addServer(s.hash, s.name, s.files.filter { it.id in sel })
+                    if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    DownloadService.start(context)
+                    toast("بدأ التحميل من السيرفر — هيتحفظ في Download/بث")
+                    screen = Screen.Main(Tab.Downloads)
+                }
+            }
             is Screen.DlPick -> {
                 BackHandler { goMain(Tab.Downloads) }
-                DlPickScreen(s.info, onBack = { goMain(Tab.Downloads) }) { sel ->
+                DlPickScreen(s.info.name(), s.info.files().let { fs -> (0 until fs.numFiles()).map { DlFile(it, fs.filePath(it), fs.fileSize(it)) } }, onBack = { goMain(Tab.Downloads) }) { sel ->
                     runCatching { Downloads.add(s.bytes, sel) }
                         .onSuccess {
                             if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -503,6 +628,36 @@ fun App(
                 }
             }
         }
+    }
+
+    askServerClose?.let { src ->
+        AlertDialog(
+            onDismissRequest = { askServerClose = null },
+            containerColor = Bg,
+            title = { Text("تحب تعمل إيه في الفيديو ده؟", fontFamily = Ruqaa) },
+            text = { Text("«كمّل واحفظ» بيسحب الفيديو من السيرفر لمكتبتي في الخلفية. «امسحه» بيشيله من السيرفر كمان.") },
+            confirmButton = {
+                Button(onClick = {
+                    askServerClose = null
+                    Downloads.addServer(src.hash, src.title, listOf(src.file), library = true, subsDir = src.subsDir.absolutePath)
+                    if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    DownloadService.start(context)
+                    resetWindow()
+                    screen = Screen.Main(lastTab)
+                    toast("بيتسحب من السيرفر لمكتبتي — تابعه من «التحميلات»")
+                }, shape = RoundedCornerShape(12.dp)) { Text("كمّل واحفظ") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { askServerClose = null }) { Text("رجوع للفيديو") }
+                    TextButton(onClick = {
+                        askServerClose = null
+                        scope.launch { ServerApi.remove(src.hash) }
+                        goMain()
+                    }) { Text("امسحه", color = Danger) }
+                }
+            },
+        )
     }
 
     askClose?.let { stream ->
@@ -996,6 +1151,36 @@ fun SettingsScreen() {
                     }
                     SwitchRow("حمّل على الواي فاي بس", "عشان ميسحبش من باقة الموبايل", Settings.wifiOnly(context)) {
                         Settings.setWifiOnly(context, it); changed()
+                    }
+                }
+
+                SettingsGroup("السيرفر (TorrServer)", Icons.Rounded.Dns) {
+                    SwitchRow("شغّل من السيرفر", "السيرفر هو اللي بيحمّل التورنت، والموبايل بيتفرج بس — محتاج Amnezia شغال", Settings.serverOn(context)) {
+                        Settings.setServerOn(context, it); changed()
+                    }
+                    var url by remember { mutableStateOf(ServerApi.url) }
+                    var user by remember { mutableStateOf(ServerApi.user) }
+                    var pass by remember { mutableStateOf(ServerApi.password) }
+                    var testMsg by remember { mutableStateOf<String?>(null) }
+                    val sc = rememberCoroutineScope()
+                    OutlinedTextField(value = url, onValueChange = { url = it; ServerApi.url = it }, label = { Text("العنوان") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(), textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr))
+                    OutlinedTextField(value = user, onValueChange = { user = it; ServerApi.user = it }, label = { Text("اليوزر") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(), textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr))
+                    OutlinedTextField(value = pass, onValueChange = { pass = it; ServerApi.password = it }, label = { Text("الباسورد") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = {
+                            testMsg = "بيجرّب…"
+                            sc.launch {
+                                testMsg = runCatching { "متصل ✓ — " + ServerApi.test() }
+                                    .getOrElse { "مش متصل: " + (it.message ?: "اتأكد إن Amnezia شغال") }
+                            }
+                        }, shape = RoundedCornerShape(12.dp)) { Text("اختبار الاتصال", color = Ivory) }
+                        Spacer(Modifier.width(10.dp))
+                        testMsg?.let { Text(it, color = if (it.startsWith("متصل")) Accent else Muted, fontSize = 13.sp, modifier = Modifier.weight(1f)) }
                     }
                 }
 

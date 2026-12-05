@@ -13,6 +13,8 @@ import org.json.JSONObject
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
 import java.io.File
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /** What kind of file it is, for icons, filters and how to open it. */
 enum class Kind(val label: String) {
@@ -47,8 +49,19 @@ class DlTask(
     val files: List<DlFile>,
     var paused: Boolean = false,
     var done: Boolean = false,
+    /** Downloaded from the user's TorrServer over plain HTTP (no torrenting on the phone). */
+    val server: Boolean = false,
+    /** Goes to «مكتبتي» (a video kept from the player) instead of Download/بث. */
+    val library: Boolean = false,
+    /** Subtitles to keep with a library video. */
+    val subsDir: String? = null,
 ) {
     @Transient var handle: TorrentHandle? = null
+    @Volatile @Transient var doneBytes: Long = 0
+    @Transient var worker: kotlinx.coroutines.Job? = null
+    @Transient var lastBytes: Long = 0
+    @Transient var lastTime: Long = 0
+    @Transient var error: String? = null
     val totalSize get() = files.sumOf { it.size }
 }
 
@@ -70,7 +83,11 @@ object Downloads {
         listFile = File(context.filesDir, "downloads.json")
         tasks.value = load()
         // Resume unfinished ones.
-        tasks.value.filter { !it.done }.forEach { t -> runCatching { attach(t) } }
+        tasks.value.filter { !it.done && !it.server }.forEach { t -> runCatching { attach(t) } }
+        tasks.value.filter { !it.done && it.server }.forEach { t ->
+            t.doneBytes = t.files.sumOf { f -> localFile(t, f).let { if (it.exists()) it.length() else 0L } }
+            if (!t.paused) startWorker(t)
+        }
     }
 
     fun hasActive() = tasks.value.any { !it.done && !it.paused }
@@ -101,6 +118,43 @@ object Downloads {
         if (task.paused) task.handle?.pause()
     }
 
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    /** Adds a download whose files come from the user's TorrServer. */
+    fun addServer(hash: String, name: String, files: List<ServerFile>, library: Boolean = false, subsDir: String? = null): DlTask {
+        tasks.value.firstOrNull { it.hash == hash && it.library == library }?.let { if (!it.done) return it }
+        val task = DlTask(hash, name, files.map { DlFile(it.id, it.path, it.size) }, server = true, library = library, subsDir = subsDir)
+        tasks.value = tasks.value.filterNot { it.hash == hash && it.library == library } + task
+        save()
+        startWorker(task)
+        return task
+    }
+
+    private fun startWorker(t: DlTask) {
+        if (t.worker?.isActive == true) return
+        t.worker = scope.launch {
+            while (isActive && !t.paused && !t.done) {
+                try {
+                    var before = 0L
+                    for (f in t.files) {
+                        val out = localFile(t, f)
+                        val base = before
+                        ServerApi.downloadTo(t.hash, ServerFile(f.index, f.path, f.size), out,
+                            isCancelled = { !isActive || t.paused }) { got -> t.doneBytes = base + got }
+                        if (!isActive || t.paused) return@launch
+                        before += f.size
+                    }
+                    t.doneBytes = t.totalSize
+                    t.error = null
+                    return@launch
+                } catch (e: Exception) {
+                    t.error = e.message
+                    kotlinx.coroutines.delay(10_000)   // server or VPN hiccup: try again
+                }
+            }
+        }
+    }
+
     fun pause(t: DlTask) {
         t.paused = true
         t.handle?.let { TorrentEngine.pauseHandle(it) }
@@ -109,6 +163,7 @@ object Downloads {
 
     fun resume(t: DlTask) {
         t.paused = false
+        if (t.server) { startWorker(t); changed(); DownloadService.start(appContext); return }
         if (t.handle?.isValid != true) runCatching { attach(t) }
         t.handle?.resume()
         changed()
@@ -117,6 +172,8 @@ object Downloads {
 
     /** Removes a download. [deleteFiles] also deletes what was saved to the phone. */
     fun remove(t: DlTask, deleteFiles: Boolean) {
+        t.worker?.cancel()
+        if (t.server && !t.done) scope.launch { ServerApi.remove(t.hash) }
         t.handle?.let { TorrentEngine.removeHandle(it) }
         dataDir(t.hash).deleteRecursively()
         torrentFile(t.hash).delete()
@@ -130,11 +187,20 @@ object Downloads {
     /** Bytes done / wanted for a task. */
     fun progress(t: DlTask): Pair<Long, Long> {
         if (t.done) return t.totalSize to t.totalSize
+        if (t.server) return t.doneBytes to t.totalSize.coerceAtLeast(1)
         val st = t.handle?.takeIf { it.isValid }?.status() ?: return 0L to t.totalSize
         return st.totalWantedDone() to st.totalWanted().coerceAtLeast(1)
     }
 
-    fun speed(t: DlTask): Long = t.handle?.takeIf { it.isValid && !t.done }?.status()?.downloadRate()?.toLong() ?: 0
+    fun speed(t: DlTask): Long {
+        if (t.server) {
+            val now = System.currentTimeMillis()
+            val dt = now - t.lastTime
+            if (t.lastTime == 0L || dt > 3000) { t.lastTime = now; t.lastBytes = t.doneBytes; return 0 }
+            return if (dt > 0) ((t.doneBytes - t.lastBytes) * 1000 / dt).coerceAtLeast(0) else 0
+        }
+        return t.handle?.takeIf { it.isValid && !t.done }?.status()?.downloadRate()?.toLong() ?: 0
+    }
 
     /** Local file of a download while it's still in the app (for playing videos as they download). */
     fun localFile(t: DlTask, f: DlFile) = File(dataDir(t.hash), f.path)
@@ -149,7 +215,8 @@ object Downloads {
             if (t.done || t.paused) continue
             val (done, total) = progress(t)
             if (total > 0 && done >= total) {
-                exportAll(t)
+                if (t.library) saveToLibrary(t) else exportAll(t)
+                if (t.server) scope.launch { ServerApi.remove(t.hash) }
                 t.handle?.let { TorrentEngine.removeHandle(it) }
                 t.handle = null
                 t.done = true
@@ -159,6 +226,20 @@ object Downloads {
             }
         }
         return finished
+    }
+
+    /** A video kept from the player: moves into «مكتبتي» with its subtitles. */
+    private fun saveToLibrary(t: DlTask) {
+        val video = t.files.maxByOrNull { it.size } ?: return
+        val src = localFile(t, video)
+        if (!src.exists()) return
+        val base = video.name.substringBeforeLast('.').replace(Regex("""[\\/:*?"<>|]"""), " ").take(80)
+        var folder = File(TorrentEngine.libraryRoot, base)
+        var n = 2
+        while (folder.exists()) folder = File(TorrentEngine.libraryRoot, "$base ($n)").also { n++ }
+        folder.mkdirs()
+        if (!src.renameTo(File(folder, video.name))) { src.copyTo(File(folder, video.name), true); src.delete() }
+        t.subsDir?.let { File(it).listFiles().orEmpty().filter { f -> f.isFile }.forEach { f -> f.copyTo(File(folder, f.name), true) } }
     }
 
     private fun exportAll(t: DlTask) {
@@ -208,6 +289,7 @@ object Downloads {
         tasks.value.forEach { t ->
             arr.put(JSONObject().apply {
                 put("hash", t.hash); put("name", t.name); put("paused", t.paused); put("done", t.done)
+                put("server", t.server); put("library", t.library); t.subsDir?.let { put("subs", it) }
                 put("files", JSONArray().apply {
                     t.files.forEach { f ->
                         put(JSONObject().apply {
@@ -234,6 +316,9 @@ object Downloads {
                 },
                 paused = o.optBoolean("paused"),
                 done = o.optBoolean("done"),
+                server = o.optBoolean("server"),
+                library = o.optBoolean("library"),
+                subsDir = o.optString("subs").ifBlank { null },
             )
         }
     }.getOrDefault(emptyList())

@@ -106,6 +106,14 @@ sealed interface PlaySource {
         override val subsDir get() = File(item.folder, "subs")
     }
 
+    /** Streamed from the user's own TorrServer: the server torrents, the phone only plays. */
+    data class Server(val hash: String, val file: ServerFile, override val subsDir: File) : PlaySource {
+        override val uri: Uri get() = Uri.parse(ServerApi.streamUrl(hash, file))
+        override val fileName get() = file.name
+        override val sizeBytes get() = file.size
+        override val title get() = file.name.substringBeforeLast('.')
+    }
+
     /** A finished download or any video opened from another app. */
     data class External(
         override val uri: Uri,
@@ -166,6 +174,8 @@ fun PlayerScreen(
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val stream = (source as? PlaySource.Torrent)?.stream
+    val server = source as? PlaySource.Server
+    val live = stream != null || server != null
     val key = videoKey(source.fileName, source.sizeBytes)
 
     var smooth by remember { mutableStateOf(Settings.smoothDefault(context)) }
@@ -178,7 +188,7 @@ fun PlayerScreen(
     val extraSubs = remember { mutableStateListOf<File>() }
     var preferredSub by remember { mutableStateOf<File?>(null) }
     var subsOff by remember { mutableStateOf(Settings.subLang(context) == "off") }
-    var stats by remember { mutableStateOf(if (stream != null) "بيتصل بالمصادر…" else "") }
+    var stats by remember { mutableStateOf(if (stream != null) "بيتصل بالمصادر…" else if (server != null) "بيتصل بالسيرفر…" else "") }
     var progressPct by remember { mutableIntStateOf(0) }
     var availability by remember { mutableStateOf(BooleanArray(0)) }
     var buffering by remember { mutableStateOf(true) }
@@ -210,6 +220,13 @@ fun PlayerScreen(
             }
             is PlaySource.Local -> OpenSubs.hashOfFile(source.item.video)
             is PlaySource.External -> OpenSubs.hashOfUri(context, source.uri)
+            is PlaySource.Server -> runCatching {
+                val f = source.file
+                OpenSubs.hashOfBytes(
+                    ServerApi.fetchRange(source.hash, f, 0, 65_536),
+                    ServerApi.fetchRange(source.hash, f, f.size - 65_536, 65_536), f.size,
+                )
+            }.getOrNull()
         }
     }
 
@@ -284,6 +301,23 @@ fun PlayerScreen(
         }
     }
 
+    // Subtitle files that come with the torrent on the server: fetch them (they're tiny).
+    LaunchedEffect(server) {
+        val sv = server ?: return@LaunchedEffect
+        val st = ServerApi.get(sv.hash) ?: return@LaunchedEffect
+        val subs = st.files.filter { it.name.substringAfterLast('.', "").lowercase() in SUB_EXT }
+        val got = withContext(Dispatchers.IO) {
+            subs.mapNotNull { f ->
+                runCatching {
+                    val out = File(subsDir, f.name)
+                    if (!out.exists()) { subsDir.mkdirs(); out.writeBytes(ServerApi.fetchSmall(sv.hash, f)) }
+                    out
+                }.getOrNull()
+            }
+        }
+        got.forEach { if (it !in extraSubs) extraSubs += it }
+    }
+
     LaunchedEffect(pausedByDialog) { if (pausedByDialog) player.pause() }
 
     DisposableEffect(player) {
@@ -332,6 +366,17 @@ fun PlayerScreen(
             duration = player.duration.coerceAtLeast(0)
             if (position > 0) lastPos = position
             if (++n % 10 == 0 && position > 0) Settings.savePosition(context, key, position, duration)
+            if (server != null && n % 4 == 0) runCatching {
+                ServerApi.get(server.hash)?.let { st ->
+                    stats = "السيرفر: ${formatSpeed(st.speed.toLong())}  •  ${st.activePeers}/${st.totalPeers} مصدر"
+                }
+                // Show how far ahead the player has buffered from the server.
+                val d = player.duration
+                if (d > 0) {
+                    val upTo = (player.bufferedPosition.toDouble() / d * 120).toInt()
+                    availability = BooleanArray(120) { it <= upTo }
+                }
+            }
             if (stream != null && n % 2 == 0) runCatching {
                 val st = stream.status()
                 if (st != null) {
@@ -531,7 +576,7 @@ fun PlayerScreen(
                 overflow = TextOverflow.Ellipsis,
                 style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
             )
-            if (stream != null) {
+            if (live) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Rounded.Download, null, tint = Accent, modifier = Modifier.size(18.dp))
                     Text(stats, color = Muted, fontSize = 14.sp)
@@ -540,11 +585,11 @@ fun PlayerScreen(
             }
             Ornament()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (stream != null || versions.size > 1) PillButton(Icons.Rounded.HighQuality, "الجودة ${versions.getOrNull(currentVersion)?.label?.substringBefore(" ") ?: ""}") { sheet = Sheet.Quality }
+                if (live || versions.size > 1) PillButton(Icons.Rounded.HighQuality, "الجودة ${versions.getOrNull(currentVersion)?.label?.substringBefore(" ") ?: ""}") { sheet = Sheet.Quality }
                 PillButton(Icons.Rounded.ClosedCaption, if (subsOff) "الترجمة: مقفولة" else "الترجمة", active = !subsOff && allSubs.isNotEmpty()) { sheet = Sheet.Subs }
                 PillButton(Icons.Rounded.Language, "ترجمات من النت") { sheet = Sheet.Online }
                 PillButton(Icons.Rounded.Speed, String.format(Locale.US, "%.2gx", speed)) { sheet = Sheet.Speed }
-                if (stream != null) PillButton(Icons.Rounded.SlowMotionVideo, "سلس", active = smooth) {
+                if (live) PillButton(Icons.Rounded.SlowMotionVideo, "سلس", active = smooth) {
                     lastPos = player.currentPosition
                     smooth = !smooth
                     message = if (smooth) "وضع التشغيل السلس شغال" else "رجع للوضع العادي"
@@ -552,7 +597,7 @@ fun PlayerScreen(
                 PillButton(Icons.Rounded.PictureInPictureAlt, "صورة جوه صورة") { enterPip() }
                 PillButton(Icons.Rounded.Fullscreen, "ملء الشاشة") { goFull(true) }
             }
-            if (versions.size > 1 || stream != null) {
+            if (versions.size > 1 || live) {
                 Column(
                     Modifier.fillMaxWidth().background(Card, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),

@@ -51,6 +51,10 @@ object Settings {
     fun wifiOnly(c: Context): Boolean = prefs(c).getBoolean("wifi_only", false)
     fun setWifiOnly(c: Context, v: Boolean) = prefs(c).edit().putBoolean("wifi_only", v).apply()
 
+    // Own TorrServer
+    fun serverOn(c: Context): Boolean = prefs(c).getBoolean("server_on", false)
+    fun setServerOn(c: Context, v: Boolean) = prefs(c).edit().putBoolean("server_on", v).apply()
+
     // Browser
     fun sitesJson(c: Context): String? = prefs(c).getString("sites", null)
     fun setSitesJson(c: Context, v: String) = prefs(c).edit().putString("sites", v).apply()

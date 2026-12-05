@@ -38,6 +38,17 @@ object OpenSubs {
         return String.format(java.util.Locale.US, "%016x", h) to size
     }
 
+    /** Same fingerprint from the first and last 64 KB fetched over HTTP. */
+    fun hashOfBytes(first: ByteArray, last: ByteArray, size: Long): Pair<String, Long>? {
+        if (first.size < CHUNK || last.size < CHUNK) return null
+        var h = size
+        for (b in listOf(first, last)) {
+            val buf = ByteBuffer.wrap(b, 0, CHUNK.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+            while (buf.remaining() >= 8) h += buf.long
+        }
+        return String.format(java.util.Locale.US, "%016x", h) to size
+    }
+
     fun hashOfFile(f: File, size: Long = f.length()): Pair<String, Long>? =
         runCatching { RandomAccessFile(f, "r").use { hashOf(it.channel, size) } }.getOrNull()
 

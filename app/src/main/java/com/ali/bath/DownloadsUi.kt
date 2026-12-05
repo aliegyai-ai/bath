@@ -138,11 +138,16 @@ fun DownloadsScreen(
                     if (!t.done) {
                         LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)), color = Accent, trackColor = Card2)
                         Text(
-                            if (t.paused) "متوقف • $pct٪" else "$pct٪ • ${formatSize(done)} من ${formatSize(total)} • ${formatSpeed(Downloads.speed(t))}",
+                            when {
+                                t.paused -> "متوقف • $pct٪"
+                                t.error != null -> "$pct٪ • مستني السيرفر… (${t.error})"
+                                else -> "$pct٪ • ${formatSize(done)} من ${formatSize(total)} • ${formatSpeed(Downloads.speed(t))}" +
+                                    (if (t.server) " • من السيرفر" else "") + (if (t.library) " • لمكتبتي" else "")
+                            },
                             color = Muted, fontSize = 12.sp,
                         )
                     } else {
-                        Text("خلص • محفوظ في Download/بث", color = Accent, fontSize = 13.sp)
+                        Text(if (t.library) "خلص • اتحفظ في مكتبتي" else "خلص • محفوظ في Download/بث", color = Accent, fontSize = 13.sp)
                     }
                     if (open) {
                         HorizontalDivider(color = Line)
@@ -255,10 +260,8 @@ fun NewDownloadDialog(onDismiss: () -> Unit, onSubmit: (Input) -> Unit) {
 /** Choose which files of the torrent to download. */
 @kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DlPickScreen(info: TorrentInfo, onBack: () -> Unit, onStart: (Set<Int>) -> Unit) {
-    val fs = info.files()
-    val all = remember(info) { (0 until fs.numFiles()).map { DlFile(it, fs.filePath(it), fs.fileSize(it)) } }
-    var selected by remember(info) { mutableStateOf(all.map { it.index }.toSet()) }
+fun DlPickScreen(name: String, all: List<DlFile>, onBack: () -> Unit, onStart: (Set<Int>) -> Unit) {
+    var selected by remember(all) { mutableStateOf(all.map { it.index }.toSet()) }
     val kinds = all.map { it.kind }.distinct()
     val chosenSize = all.filter { it.index in selected }.sumOf { it.size }
 
@@ -268,7 +271,7 @@ fun DlPickScreen(info: TorrentInfo, onBack: () -> Unit, onStart: (Set<Int>) -> U
                 IconButton(onClick = onBack) { Icon(Icons.Rounded.ChevronRight, "رجوع", tint = Ivory) }
                 Text("اختار الملفات", fontFamily = Ruqaa, fontSize = 28.sp, color = Accent)
             }
-            Text(info.name(), color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(name, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
             Spacer(Modifier.height(10.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
