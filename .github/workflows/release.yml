@@ -59,6 +59,13 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Make a test video with AC3 (Dolby) audio
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 \
+            -t 20 -c:v libx264 -pix_fmt yuv420p -c:a ac3 -ac 2 ac3test.mkv
+          ls -la ac3test.mkv
+
       - name: Open the app on an emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -90,6 +97,16 @@ jobs:
             adb shell input tap 200 605 || true
             sleep 3
             adb shell screencap -p /sdcard/downloads.png || true; adb pull /sdcard/downloads.png downloads.png || true
+            adb shell mkdir -p /sdcard/Android/data/com.ali.bath/files || true
+            adb push ac3test.mkv /sdcard/Android/data/com.ali.bath/files/ac3test.mkv || true
+            adb logcat -c || true
+            adb shell am start -a android.intent.action.VIEW -t video/x-matroska -d file:///sdcard/Android/data/com.ali.bath/files/ac3test.mkv -n com.ali.bath/.MainActivity || true
+            sleep 12
+            adb shell screencap -p /sdcard/ac3.png || true; adb pull /sdcard/ac3.png ac3.png || true
+            adb shell dumpsys media.audio_flinger | grep -iE "track|active" | head -20 > audio.txt || true
+            adb logcat -d > logcat_ac3.txt || true
+            adb shell input keyevent KEYCODE_BACK || true
+            sleep 2
             adb shell wm size 2560x1600 || true
             adb shell wm density 320 || true
             sleep 3
@@ -116,7 +133,7 @@ jobs:
       - name: Save test results to debug-logs branch
         if: always()
         run: |
-          mkdir -p out && cp logcat.txt *.png out/ 2>/dev/null || true
+          mkdir -p out && cp logcat.txt logcat_ac3.txt audio.txt *.png out/ 2>/dev/null || true
           cd out
           git init -q -b debug-logs
           git config user.name "ci" && git config user.email "ci@users.noreply.github.com"
