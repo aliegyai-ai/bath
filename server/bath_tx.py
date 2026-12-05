@@ -48,20 +48,23 @@ def stream_url(h, i):
     return f"{TS_URL}/stream?link={urllib.parse.quote(h)}&index={int(i)}&play"
 
 
-def probe_duration(h, i):
+def probe_info(h, i):
+    """{"duration": seconds, "vcodec": "h264"/"hevc"/…} — HEVC is too heavy for this server to shrink live."""
     key = (h, int(i))
     if key in _info_cache:
         return _info_cache[key]
     auth = ts_auth_header()
-    cmd = [FFPROBE, "-v", "quiet", "-print_format", "json", "-show_format"]
+    cmd = [FFPROBE, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "-select_streams", "v:0"]
     if auth:
         cmd += ["-headers", f"Authorization: {auth}\r\n"]
     cmd += [stream_url(h, i)]
-    out = subprocess.run(cmd, capture_output=True, timeout=90).stdout
-    dur = float(json.loads(out or b"{}").get("format", {}).get("duration") or 0)
+    out = json.loads(subprocess.run(cmd, capture_output=True, timeout=90).stdout or b"{}")
+    dur = float(out.get("format", {}).get("duration") or 0)
+    streams = out.get("streams") or [{}]
+    info = {"duration": dur, "vcodec": streams[0].get("codec_name", ""), "height": streams[0].get("height", 0)}
     if dur > 0:
-        _info_cache[key] = dur
-    return dur
+        _info_cache[key] = info
+    return info
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -106,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "hash and index required"})
         if u.path == "/info":
             try:
-                return self.send_json(200, {"duration": probe_duration(h, i)})
+                return self.send_json(200, probe_info(h, i))
             except Exception as e:
                 return self.send_json(500, {"error": str(e)})
         if u.path == "/tx":

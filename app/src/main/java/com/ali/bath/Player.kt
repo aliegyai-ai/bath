@@ -167,6 +167,7 @@ fun PlayerScreen(
     startPositionMs: Long,
     onSwitchVersion: (index: Int, positionMs: Long) -> Unit,
     onAddVersion: (magnet: String, positionMs: Long) -> Unit,
+    onSearchVersion: (query: String) -> Unit,
     onError: (String) -> Unit,
     onBack: () -> Unit,
     pausedByDialog: Boolean,
@@ -189,6 +190,8 @@ fun PlayerScreen(
         )
     }
     var txDuration by remember { mutableLongStateOf(0L) }
+    /** The server can't shrink HEVC (x265) fast enough → suggest an x264 copy. */
+    var heavyCodec by remember { mutableStateOf(false) }
     var txWasOn by remember { mutableStateOf(false) }
 
     /** Position in the whole video (in saver mode the stream starts at txBase). */
@@ -324,7 +327,9 @@ fun PlayerScreen(
             message = "«توفير الباقة» مش متركّب على السيرفر — شغال بالجودة الأصلية"
             return@LaunchedEffect
         }
-        if (txDuration == 0L) txDuration = ServerApi.duration(sv.hash, sv.file)
+        val info = ServerApi.info(sv.hash, sv.file)
+        if (txDuration == 0L) txDuration = info.first
+        heavyCodec = info.second == "hevc"
     }
 
     // Arabic subtitle from the internet if none came with the video.
@@ -625,6 +630,18 @@ fun PlayerScreen(
                     Text(stats, color = Muted, fontSize = 14.sp)
                 }
                 if (buffering) Text(if (smooth) "وضع سلس: بيحمّل جزء كبير قدام…" else "بيجهّز الجزء الجاي…", color = Accent, fontSize = 13.sp)
+            }
+            if (tx && heavyCodec) {
+                Column(
+                    Modifier.fillMaxWidth().background(Card, RoundedCornerShape(12.dp)).border(1.dp, Accent, RoundedCornerShape(12.dp)).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("النسخة دي HEVC (x265)", fontFamily = Ruqaa, fontSize = 18.sp, color = Accent)
+                    Text("السيرفر مش هيلاحق يصغّرها فهتقطّع. نسخة x264 (والأحسن 720p) هتشتغل سلسة.", color = Ivory, fontSize = 14.sp)
+                    Button(onClick = { onSearchVersion(x264Query(source.title.ifBlank { source.fileName })) }, shape = RoundedCornerShape(12.dp)) {
+                        Text("دوّر على نسخة x264")
+                    }
+                }
             }
             Ornament()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1131,4 +1148,13 @@ private fun OnlineSubsDialog(videoName: String, subsDir: File, hash: () -> Pair<
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("إغلاق") } },
     )
+}
+
+
+/** "The.Odyssey.2026.1080p.BluRay.HEVC…" → "The Odyssey 2026 720p x264" (keeps S01E03 for episodes). */
+internal fun x264Query(name: String): String {
+    val n = name.replace(Regex("""\.(mkv|mp4|avi|m4v|ts|webm)$""", RegexOption.IGNORE_CASE), "").replace(Regex("[._]"), " ")
+    val cut = Regex("""(?i)\b(2160p|1440p|1080p|720p|576p|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|web-?(dl|rip)?|blu-?ray|brrip|bdrip|hdtv|10bit|hdr|remux)\b""").find(n)
+    val base = (if (cut != null) n.substring(0, cut.range.first) else n).replace(Regex("""[\[\(\-\s]+$"""), "").replace(Regex("\\s+"), " ").trim()
+    return "$base 720p x264"
 }

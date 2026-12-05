@@ -161,14 +161,19 @@ object ServerApi {
         "$txBase/tx?hash=$hash&index=${file.id}&p=$profile&ss=${String.format(java.util.Locale.US, "%.2f", startSec)}"
 
     /** Video length in ms (asked once; the server probes the file). 0 = unknown. */
-    suspend fun duration(hash: String, file: ServerFile): Long = withContext(Dispatchers.IO) {
+    suspend fun duration(hash: String, file: ServerFile): Long = info(hash, file).first
+
+    /** (length in ms, video codec like "h264"/"hevc" or ""). */
+    suspend fun info(hash: String, file: ServerFile): Pair<Long, String> = withContext(Dispatchers.IO) {
         runCatching {
             val c = URL("$txBase/info?hash=$hash&index=${file.id}").openConnection() as HttpURLConnection
             c.connectTimeout = 6_000; c.readTimeout = 90_000
             c.setRequestProperty("Authorization", authHeader)
-            try { (JSONObject(c.inputStream.use { String(it.readBytes()) }).optDouble("duration", 0.0) * 1000).toLong() }
-            finally { c.disconnect() }
-        }.getOrDefault(0L)
+            try {
+                val o = JSONObject(c.inputStream.use { String(it.readBytes()) })
+                (o.optDouble("duration", 0.0) * 1000).toLong() to o.optString("vcodec")
+            } finally { c.disconnect() }
+        }.getOrDefault(0L to "")
     }
 
     suspend fun saverAvailable(): Boolean = withContext(Dispatchers.IO) {

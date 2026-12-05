@@ -543,6 +543,13 @@ fun App(
                         startPositionMs = s.startPositionMs,
                         onSwitchVersion = { i, pos -> switchTo(s.versions, i, pos) },
                         onAddVersion = { m, pos -> addVersion(s, m, pos) },
+                        onSearchVersion = { q ->
+                            // The HEVC copy is useless for the saver: drop it from the server and search for x264.
+                            (s.source as? PlaySource.Server)?.let { src -> scope.launch { ServerApi.remove(src.hash) } }
+                            stopCurrent()
+                            resetWindow()
+                            smartSubmit(q)
+                        },
                         onError = {
                             stopCurrent()
                             resetWindow()
