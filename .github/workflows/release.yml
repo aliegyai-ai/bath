@@ -147,7 +147,13 @@ jobs:
             adb shell am start -n com.ali.bath/.MainActivity --es bath_test_server http://10.0.2.2:8090 --es bath_test_pass test --es bath_test_saver 360 || true
             sleep 3
             # Browser saver: a page with pictures, through the test server's proxy
-            adb shell am start -n com.ali.bath/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://en.wikipedia.org/wiki/Cat" || true
+            sleep 2
+            adb shell input tap 224 605 || true
+            sleep 3
+            adb shell input tap 160 56 || true
+            sleep 1
+            adb shell input text "en.wikipedia.org/wiki/Cat" || true
+            adb shell input keyevent KEYCODE_ENTER || true
             sleep 35
             adb shell screencap -p /sdcard/browser_saver.png || true; adb pull /sdcard/browser_saver.png browser_saver.png || true
             sleep 6
