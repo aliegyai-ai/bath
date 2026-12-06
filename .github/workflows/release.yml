@@ -76,7 +76,12 @@ jobs:
           (cd ts && nohup ./TorrServer -p 8090 -d . -a > ts.log 2>&1 &)
           sleep 5; curl -s http://127.0.0.1:8090/echo; echo
           sudo apt-get install -y -qq ffmpeg > /dev/null 2>&1 || true
-          (TS_DIR=$PWD/ts nohup python3 server/bath_tx.py > ts/tx.log 2>&1 &)
+          # Browser saver (mitmproxy) on 8093, like the real server
+          python3 -m venv px && px/bin/pip install -q mitmproxy pillow > /dev/null 2>&1 || true
+          mkdir -p px/conf && printf 'block_global: false\nstream_large_bodies: 3m\n' > px/conf/config.yaml
+          (BATH_SHRINK_STATS=$PWD/px/stats.json nohup px/bin/mitmdump -q --listen-port 8093 --set confdir=$PWD/px/conf -s server/bath_shrink.py > ts/proxy.log 2>&1 &)
+          sleep 6; ls px/conf || true
+          (TS_DIR=$PWD/ts BATH_PROXY_DIR=$PWD/px nohup python3 server/bath_tx.py > ts/tx.log 2>&1 &)
           sleep 2; curl -s http://127.0.0.1:8091/echo; echo
 
       - name: Open the app on an emulator
@@ -150,6 +155,14 @@ jobs:
             adb shell screencap -p /sdcard/server_close.png || true; adb pull /sdcard/server_close.png server_close.png || true
             adb shell input keyevent KEYCODE_BACK || true
             sleep 2
+            # Browser saver: a page with pictures, through the test server's proxy
+            adb shell am start -n com.ali.bath/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://en.wikipedia.org/wiki/Cat" || true
+            sleep 30
+            adb shell screencap -p /sdcard/browser_saver.png || true; adb pull /sdcard/browser_saver.png browser_saver.png || true
+            cp px/stats.json proxy_stats.json 2>/dev/null || echo '{}' > proxy_stats.json
+            cat proxy_stats.json; echo
+            adb shell input tap 288 605 || true
+            sleep 2
             adb shell wm size 2560x1600 || true
             adb shell wm density 320 || true
             sleep 3
@@ -176,7 +189,7 @@ jobs:
       - name: Save test results to debug-logs branch
         if: always()
         run: |
-          mkdir -p out && cp logcat.txt logcat_ac3.txt audio.txt server_list.json ts/ts.log ts/tx.log *.png out/ 2>/dev/null || true
+          mkdir -p out && cp logcat.txt logcat_ac3.txt audio.txt server_list.json ts/ts.log ts/tx.log ts/proxy.log proxy_stats.json *.png out/ 2>/dev/null || true
           cd out
           git init -q -b debug-logs
           git config user.name "ci" && git config user.email "ci@users.noreply.github.com"

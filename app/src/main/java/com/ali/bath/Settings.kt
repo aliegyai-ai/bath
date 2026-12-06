@@ -56,6 +56,10 @@ object Settings {
     fun setServerOn(c: Context, v: Boolean) = prefs(c).edit().putBoolean("server_on", v).apply()
 
     /** «توفير الباقة» when streaming from the server: "orig", "480" or "360". */
+    /** «توفير في المتصفح»: the in-app browser goes through the server, which shrinks pages. */
+    fun browserSaver(c: Context): Boolean = prefs(c).getBoolean("browser_saver", true)
+    fun setBrowserSaver(c: Context, v: Boolean) = prefs(c).edit().putBoolean("browser_saver", v).apply()
+
     fun saverProfile(c: Context): String = prefs(c).getString("saver", "480")!!
     fun setSaverProfile(c: Context, v: String) = prefs(c).edit().putString("saver", v).apply()
 

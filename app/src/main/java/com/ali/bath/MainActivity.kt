@@ -1180,6 +1180,11 @@ fun SettingsScreen() {
                         listOf("orig" to "الأصلية", "480" to "موفّر 480p", "360" to "موفّر جداً 360p"),
                         Settings.saverProfile(context),
                     ) { Settings.setSaverProfile(context, it); changed() }
+                    SwitchRow(
+                        "توفير في المتصفح",
+                        "متصفح «بث» يعدّي من السيرفر، والسيرفر بيصغّر الصور ويضغط الصفحات (محتاج VPN شغال)",
+                        Settings.browserSaver(context),
+                    ) { Settings.setBrowserSaver(context, it); changed() }
                     var meterTick by remember { mutableIntStateOf(0) }
                     val thisMonth = remember(meterTick) { DataMeter.month(0) }
                     val lastMonth = remember(meterTick) { DataMeter.month(1) }

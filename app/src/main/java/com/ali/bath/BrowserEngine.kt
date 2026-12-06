@@ -298,6 +298,10 @@ object Browser {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     if (isAd(request.url.host)) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
 
+                override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                    if (BrowserSaver.trusts(error)) handler.proceed() else handler.cancel()
+                }
+
                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { tab.loading = true; tab.url = url }
 
                 override fun onPageFinished(view: WebView, url: String) {
@@ -381,6 +385,10 @@ object Browser {
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                     request.url.scheme != "http" && request.url.scheme != "https"
+
+                override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                    if (BrowserSaver.trusts(error)) handler.proceed() else handler.cancel()
+                }
 
                 override fun onPageFinished(view: WebView, url: String) {
                     attempt?.let { main.removeCallbacks(it) }

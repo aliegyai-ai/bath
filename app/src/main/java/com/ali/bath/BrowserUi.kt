@@ -82,6 +82,9 @@ fun BrowseScreen(
     LaunchedEffect(current?.id, current?.url, current?.query) {
         if (!fieldFocused) field = current?.query ?: current?.url.orEmpty()
     }
+    // «توفير في المتصفح»: go through the server when it answers (rechecked now and then).
+    LaunchedEffect(Unit) { while (true) { BrowserSaver.refresh(context); kotlinx.coroutines.delay(45_000) } }
+    var showSaver by remember { mutableStateOf(false) }
     LaunchedEffect(Browser.message) { if (Browser.message != null) { kotlinx.coroutines.delay(2500); Browser.message = null } }
     // A restored search tab runs its search again when you look at it.
     LaunchedEffect(current?.id) { current?.takeIf { it.isResults && !it.searched }?.let { Browser.runSearch(it) } }
@@ -158,6 +161,9 @@ fun BrowseScreen(
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line,
                     focusedContainerColor = Card, unfocusedContainerColor = Card),
             )
+            if (BrowserSaver.active) IconButton(onClick = { showSaver = true }) {
+                Icon(Icons.Rounded.Bolt, "توفير في المتصفح شغال", tint = Accent)
+            }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "المزيد", tint = Ivory) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Card) {
@@ -315,6 +321,32 @@ fun BrowseScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { Browser.linkMenu = null }) { Text("إلغاء") } },
+        )
+    }
+
+    if (showSaver) {
+        var stats by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+        LaunchedEffect(Unit) { stats = BrowserSaver.todayStats() }
+        AlertDialog(
+            onDismissRequest = { showSaver = false },
+            containerColor = Bg,
+            icon = { Icon(Icons.Rounded.Bolt, null, tint = Accent) },
+            title = { Text("توفير في المتصفح", fontFamily = Ruqaa) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("المتصفح بيعدّي من سيرفرك: الصور بتتصغّر والصفحات بتتضغط قبل ما توصلك.")
+                    val st = stats
+                    if (st == null) Text("بيجيب أرقام النهارده…", color = Muted)
+                    else if (st.first <= 0) Text("لسه مفيش تصفح النهارده.", color = Muted)
+                    else {
+                        val pct = ((1 - st.second.toDouble() / st.first) * 100).toInt().coerceAtLeast(0)
+                        Text("النهارده: المواقع بعتت ${formatSize(st.first)} — وصلك ${formatSize(st.second)}", color = Ivory)
+                        Text("وفّرت $pct٪ (${formatSize(st.first - st.second)})", color = Accent, fontSize = 18.sp)
+                    }
+                    Text("مواقع البنوك والحسابات بتعدّي من غير ما تتلمس.", color = Muted, fontSize = 12.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSaver = false }) { Text("تمام") } },
         )
     }
 

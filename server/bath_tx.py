@@ -15,6 +15,7 @@ TS_URL = os.environ.get("TS_URL", "http://127.0.0.1:8090")
 PORT = int(os.environ.get("TX_PORT", "8091"))
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 FFPROBE = shutil.which("ffprobe") or "ffprobe"
+PROXY_DIR = os.environ.get("BATH_PROXY_DIR", "/opt/bath-proxy")   # browser saver (mitmproxy)
 THREADS = os.environ.get("TX_THREADS", "0")  # 0 = all cores
 
 PROFILES = {
@@ -103,6 +104,25 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if u.path == "/ca":
+            # The browser saver's certificate (public part only): the app trusts pages signed by it.
+            try:
+                with open(os.path.join(PROXY_DIR, "conf", "mitmproxy-ca-cert.pem"), "rb") as f:
+                    body = f.read()
+            except OSError:
+                return self.send_json(404, {"error": "browser saver not installed"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-pem-file")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if u.path == "/pstats":
+            try:
+                with open(os.path.join(PROXY_DIR, "stats.json")) as f:
+                    return self.send_json(200, json.load(f))
+            except Exception:
+                return self.send_json(200, {})
         try:
             h, i = q["hash"], int(q["index"])
         except Exception:
