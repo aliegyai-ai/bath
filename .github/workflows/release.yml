@@ -146,6 +146,17 @@ jobs:
             adb shell am force-stop com.ali.bath || true
             adb shell am start -n com.ali.bath/.MainActivity --es bath_test_server http://10.0.2.2:8090 --es bath_test_pass test --es bath_test_saver 360 || true
             sleep 3
+            # Browser saver: a page with pictures, through the test server's proxy
+            adb shell am start -n com.ali.bath/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://en.wikipedia.org/wiki/Cat" || true
+            sleep 35
+            adb shell screencap -p /sdcard/browser_saver.png || true; adb pull /sdcard/browser_saver.png browser_saver.png || true
+            sleep 6
+            cp px/stats.json proxy_stats.json 2>/dev/null || echo '{}' > proxy_stats.json
+            cat proxy_stats.json; echo
+            adb logcat -d | grep -iE "proxy|ssl|cert" | tail -30 > saver_log.txt || true
+            adb shell am force-stop com.ali.bath || true
+            adb shell am start -n com.ali.bath/.MainActivity || true
+            sleep 3
             adb shell "am start -a android.intent.action.VIEW -p com.ali.bath -d 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337'" || true
             sleep 50
             adb shell screencap -p /sdcard/server_player.png || true; adb pull /sdcard/server_player.png server_player.png || true
@@ -155,12 +166,6 @@ jobs:
             adb shell screencap -p /sdcard/server_close.png || true; adb pull /sdcard/server_close.png server_close.png || true
             adb shell input keyevent KEYCODE_BACK || true
             sleep 2
-            # Browser saver: a page with pictures, through the test server's proxy
-            adb shell am start -n com.ali.bath/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://en.wikipedia.org/wiki/Cat" || true
-            sleep 30
-            adb shell screencap -p /sdcard/browser_saver.png || true; adb pull /sdcard/browser_saver.png browser_saver.png || true
-            cp px/stats.json proxy_stats.json 2>/dev/null || echo '{}' > proxy_stats.json
-            cat proxy_stats.json; echo
             adb shell input tap 288 605 || true
             sleep 2
             adb shell wm size 2560x1600 || true
@@ -189,7 +194,7 @@ jobs:
       - name: Save test results to debug-logs branch
         if: always()
         run: |
-          mkdir -p out && cp logcat.txt logcat_ac3.txt audio.txt server_list.json ts/ts.log ts/tx.log ts/proxy.log proxy_stats.json *.png out/ 2>/dev/null || true
+          mkdir -p out && cp logcat.txt logcat_ac3.txt audio.txt server_list.json ts/ts.log ts/tx.log ts/proxy.log proxy_stats.json saver_log.txt *.png out/ 2>/dev/null || true
           cd out
           git init -q -b debug-logs
           git config user.name "ci" && git config user.email "ci@users.noreply.github.com"
