@@ -68,7 +68,7 @@ sealed interface Input {
     data class ServerHash(val hash: String) : Input
 }
 
-enum class Tab { Home, Downloads, Library, Settings }
+enum class Tab { Home, Browser, Downloads, Library, Settings }
 
 sealed interface Screen {
     data class Main(val tab: Tab) : Screen
@@ -85,7 +85,6 @@ sealed interface Screen {
     class ServerPick(val hash: String, val files: List<ServerFile>) : Screen
     class DlPickServer(val hash: String, val name: String, val files: List<ServerFile>) : Screen
     data class Images(val uris: List<Uri>, val start: Int) : Screen
-    class Browse(val state: BrowseState) : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -102,6 +101,7 @@ class MainActivity : ComponentActivity() {
         Downloads.init(applicationContext)
         DataMeter.init(applicationContext)
         Sites.init(applicationContext)
+        Browser.init(applicationContext)
         if (Downloads.hasActive()) DownloadService.start(applicationContext)
         handleIntent(intent)
         setContent {
@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        Browser.dropWebViews()   // the pages belong to this activity
         if (isFinishing) TorrentEngine.wipeAllUnfinished()
     }
 }
@@ -188,7 +189,6 @@ fun App(
     val wantLibrary by openLibrary.collectAsState()
     val wantDownloads by openDownloads.collectAsState()
     var showNewDl by remember { mutableStateOf(false) }
-    var browse by remember { mutableStateOf<BrowseState?>(null) }
     var askTorrent by remember { mutableStateOf<Input?>(null) }
     var askServerClose by remember { mutableStateOf<PlaySource.Server?>(null) }
     var addSite by remember { mutableStateOf(false) }
@@ -439,12 +439,10 @@ fun App(
     fun goMain(tab: Tab = lastTab) {
         stopCurrent()
         resetWindow()
-        val b = browse
-        screen = if (b != null && tab == lastTab && tab == Tab.Home) Screen.Browse(b) else Screen.Main(tab)
+        screen = Screen.Main(tab)
     }
 
-    fun openBrowse(state: BrowseState) { browse = state; screen = Screen.Browse(state) }
-    fun closeBrowse() { browse = null; screen = Screen.Main(Tab.Home) }
+    fun showBrowser() { resetWindow(); screen = Screen.Main(Tab.Browser) }
 
     /** The smart bar: a magnet plays, an address opens, anything else searches your sites. */
     fun smartSubmit(text: String) {
@@ -452,8 +450,8 @@ fun App(
         val magnet = findMagnet(t)
         when {
             magnet != null -> askTorrent = Input.Magnet(magnet)
-            t.startsWith("http://") || t.startsWith("https://") || Regex("""^[\w-]+(\.[\w-]+)+(/\S*)?$""").matches(t) -> openBrowse(browseUrl(t))
-            t.isNotBlank() -> openBrowse(browseSearch(t, Sites.list.value))
+            t.startsWith("http://") || t.startsWith("https://") || Regex("""^[\w-]+(\.[\w-]+)+(/\S*)?$""").matches(t) -> { Browser.open(t); showBrowser() }
+            t.isNotBlank() -> { Browser.search(t); showBrowser() }
         }
     }
 
@@ -503,13 +501,14 @@ fun App(
         when (val s = screen) {
             is Screen.Main -> {
                 lastTab = s.tab
-                if (s.tab != Tab.Home) BackHandler { screen = Screen.Main(Tab.Home) }
+                // The browser handles «رجوع» itself and never leaves on it.
+                if (s.tab != Tab.Home && s.tab != Tab.Browser) BackHandler { screen = Screen.Main(Tab.Home) }
                 MainScaffold(tab = s.tab, onTab = { screen = Screen.Main(it) }) {
                     when (s.tab) {
                         Tab.Home -> HomeScreen(
                             onSubmit = ::open,
                             onSmart = ::smartSubmit,
-                            onOpenSite = { site -> openBrowse(browseUrl(site.home, site)) },
+                            onOpenSite = { site -> Browser.open(site.home, site); showBrowser() },
                             onAddSite = { addSite = true },
                             onLibrary = { screen = Screen.Main(Tab.Library) },
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
@@ -518,6 +517,11 @@ fun App(
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
                         )
                         Tab.Settings -> SettingsScreen()
+                        Tab.Browser -> BrowseScreen(
+                            onClose = { screen = Screen.Main(Tab.Home) },
+                            onMagnet = { m -> askTorrent = Input.Magnet(m) },
+                            onTorrentBytes = { b, n -> askTorrent = Input.TorrentBytes(b, n) },
+                        )
                         Tab.Downloads -> DownloadsScreen(
                             onNew = { showNewDl = true },
                             onPlayVideo = ::playDownloadVideo,
@@ -600,15 +604,6 @@ fun App(
                     screen = Screen.Main(Tab.Downloads)
                 }
             }
-            is Screen.Browse -> {
-                BrowseScreen(
-                    state = s.state,
-                    onClose = ::closeBrowse,
-                    onNewSearch = { q -> smartSubmit(q) },
-                    onMagnet = { m -> askTorrent = Input.Magnet(m) },
-                    onTorrentBytes = { b, n -> askTorrent = Input.TorrentBytes(b, n) },
-                )
-            }
             is Screen.Images -> {
                 BackHandler { screen = Screen.Main(Tab.Downloads) }
                 ImageViewer(s.uris, s.start) { screen = Screen.Main(Tab.Downloads) }
@@ -620,7 +615,7 @@ fun App(
 
     if (addSite) AddSiteManualDialog(onDismiss = { addSite = false }) { url ->
         addSite = false
-        openBrowse(browseUrl(url))
+        Browser.open(url); showBrowser()
     }
 
     askTorrent?.let { input ->
@@ -715,6 +710,7 @@ fun App(
 fun MainScaffold(tab: Tab, onTab: (Tab) -> Unit, content: @Composable () -> Unit) {
     val items = listOf(
         Triple(Tab.Home, Icons.Rounded.Home, "الرئيسية"),
+        Triple(Tab.Browser, Icons.Rounded.Public, "المتصفح"),
         Triple(Tab.Downloads, Icons.Rounded.Download, "التحميلات"),
         Triple(Tab.Library, Icons.Rounded.VideoLibrary, "مكتبتي"),
         Triple(Tab.Settings, Icons.Rounded.Settings, "الإعدادات"),

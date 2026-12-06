@@ -120,10 +120,12 @@ jobs:
             adb shell input keyevent KEYCODE_BACK || true
             sleep 2
             adb shell input keyevent KEYCODE_BACK || true
-            sleep 2
+            sleep 1
+            adb shell screencap -p /sdcard/browser_back.png || true; adb pull /sdcard/browser_back.png browser_back.png || true
+            sleep 1
             adb shell am start -n com.ali.bath/.MainActivity || true
             sleep 2
-            adb shell input tap 200 605 || true
+            adb shell input tap 160 605 || true
             sleep 3
             adb shell screencap -p /sdcard/downloads.png || true; adb pull /sdcard/downloads.png downloads.png || true
             adb shell mkdir -p /sdcard/Android/data/com.ali.bath/files || true

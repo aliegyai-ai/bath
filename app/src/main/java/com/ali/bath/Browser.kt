@@ -148,247 +148,18 @@ private val AD_HOSTS = listOf(
     "betterads.co", "ads.yahoo.com", "media.net", "infolinks.com", "bidvertiser.com",
 )
 
-private fun isAd(host: String?): Boolean {
+internal fun isAd(host: String?): Boolean {
     val h = host?.lowercase() ?: return false
     return AD_HOSTS.any { h == it || h.endsWith(".$it") }
 }
 
-private fun rootDomain(host: String?): String {
+internal fun rootDomain(host: String?): String {
     val parts = host.orEmpty().lowercase().removePrefix("www.").split('.')
     return if (parts.size >= 2) parts.takeLast(2).joinToString(".") else host.orEmpty()
 }
 
-private const val DESKTOP_UA =
+internal const val DESKTOP_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-
-// ───────────────────────── Browse screen ─────────────────────────
-
-/** One open tab: a site (or a plain address) and where it currently is. */
-class BrowseTab(val title: String, val site: Site?, startUrl: String) {
-    var url by mutableStateOf(startUrl)
-    var webView: WebView? = null
-    var loading by mutableStateOf(true)
-}
-
-/** Kept by the app while you go to the player and back, so the browser comes back as it was. */
-class BrowseState(val query: String?, val tabs: List<BrowseTab>) {
-    var selected by mutableIntStateOf(0)
-    var second by mutableIntStateOf(if (tabs.size > 1) 1 else -1)
-}
-
-fun browseSearch(query: String, sites: List<Site>): BrowseState =
-    BrowseState(query, sites.filter { it.search != null }.map { BrowseTab(it.name, it, it.searchUrl(query)!!) })
-
-fun browseUrl(url: String, site: Site? = null): BrowseState {
-    val u = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
-    return BrowseState(null, listOf(BrowseTab(site?.name ?: Uri.parse(u).host.orEmpty().removePrefix("www."), site, u)))
-}
-
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun BrowseScreen(
-    state: BrowseState,
-    onClose: () -> Unit,
-    onNewSearch: (String) -> Unit,
-    onMagnet: (String) -> Unit,
-    onTorrentBytes: (ByteArray, String) -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var desktop by remember { mutableStateOf(Settings.desktopMode(context)) }
-    var stay by remember { mutableStateOf(Settings.stayOnSite(context)) }
-    var addSiteFor by remember { mutableStateOf<String?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var field by remember { mutableStateOf(state.query ?: state.tabs.firstOrNull()?.url.orEmpty()) }
-    var split by remember { mutableStateOf(false) }
-    val wide = isWide()
-    val current = state.tabs.getOrNull(state.selected)
-
-    LaunchedEffect(message) { if (message != null) { kotlinx.coroutines.delay(2500); message = null } }
-
-    fun fetchTorrent(url: String, referer: String?) {
-        scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching {
-                    val c = URL(url).openConnection() as HttpURLConnection
-                    c.setRequestProperty("User-Agent", if (desktop) DESKTOP_UA else WebSettings.getDefaultUserAgent(context))
-                    CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
-                    referer?.let { c.setRequestProperty("Referer", it) }
-                    c.instanceFollowRedirects = true
-                    c.inputStream.use { it.readBytes() }.takeIf { it.isNotEmpty() && it[0] == 'd'.code.toByte() }
-                }.getOrNull()
-            }
-            if (bytes != null) onTorrentBytes(bytes, Uri.parse(url).lastPathSegment ?: "torrent")
-            else message = "معرفتش أجيب ملف التورنت ده"
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    fun makeWebView(ctx: Context, tab: BrowseTab): WebView = WebView(ctx).apply {
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.loadWithOverviewMode = true
-        settings.useWideViewPort = true
-        settings.builtInZoomControls = true
-        settings.displayZoomControls = false
-        settings.setSupportMultipleWindows(true)   // so we can refuse popups
-        settings.javaScriptCanOpenWindowsAutomatically = false
-        settings.mediaPlaybackRequiresUserGesture = true
-        if (desktop) settings.userAgentString = DESKTOP_UA
-        setBackgroundColor(android.graphics.Color.parseColor("#2A0C11"))
-        val home = rootDomain(Uri.parse(tab.site?.home ?: tab.url).host)
-
-        webChromeClient = object : WebChromeClient() {
-            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
-                // Popups: never open a new window. If the user tapped a real link, open it here instead.
-                if (isUserGesture) {
-                    val href = view?.hitTestResult?.extra
-                    if (href != null && (href.startsWith("http") || href.startsWith("magnet:"))) {
-                        if (href.startsWith("magnet:")) onMagnet(href) else if (!isAd(Uri.parse(href).host)) view.loadUrl(href)
-                    }
-                }
-                return false
-            }
-        }
-        webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val u = request.url
-                val s = u.toString()
-                return when {
-                    u.scheme == "magnet" -> { onMagnet(s); true }
-                    u.path?.endsWith(".torrent", true) == true -> { fetchTorrent(s, view.url); true }
-                    u.scheme != "http" && u.scheme != "https" -> true          // intent://, market:// …
-                    isAd(u.host) -> true
-                    // "Stay on the site": block automatic redirects to other sites.
-                    stay && !request.hasGesture() && rootDomain(u.host) != home && request.isForMainFrame -> {
-                        message = "منعت تحويل لموقع تاني"; true
-                    }
-                    else -> false
-                }
-            }
-
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                if (isAd(request.url.host)) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
-
-            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { tab.loading = true; tab.url = url }
-            override fun onPageFinished(view: WebView, url: String) {
-                tab.loading = false; tab.url = url
-                // In «توفير الباقة», make the copies the server can shrink stand out.
-                if (Settings.serverOn(view.context) && Settings.saverProfile(view.context) != "orig") view.evaluateJavascript(SAVER_MARK_JS, null)
-            }
-        }
-        setDownloadListener { url, _, _, mime, _ ->
-            if (mime == "application/x-bittorrent" || url.endsWith(".torrent", true)) fetchTorrent(url, this.url)
-            else message = "الملف ده مش تورنت"
-        }
-        loadUrl(tab.url)
-        tab.webView = this
-    }
-
-    @Composable
-    fun Pane(tab: BrowseTab, modifier: Modifier) {
-        Box(modifier) {
-            key(tab, desktop, stay) {
-                AndroidView(factory = { makeWebView(it, tab) }, modifier = Modifier.fillMaxSize(),
-                    onRelease = { it.stopLoading(); it.destroy(); if (tab.webView === it) tab.webView = null })
-            }
-            if (tab.loading) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter), color = Accent, trackColor = Color.Transparent)
-        }
-    }
-
-    androidx.activity.compose.BackHandler {
-        val wv = current?.webView
-        if (wv != null && wv.canGoBack()) wv.goBack() else onClose()
-    }
-
-    Column(Modifier.fillMaxSize().background(Bg).systemBarsPadding().imePadding()) {
-        // Search / address bar
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "اقفل المتصفح", tint = Ivory) }
-            OutlinedTextField(
-                value = field, onValueChange = { field = it },
-                modifier = Modifier.weight(1f).height(52.dp),
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Muted) },
-                textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, textDirection = TextDirection.Content),
-                shape = RoundedCornerShape(26.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { if (field.isNotBlank()) onNewSearch(field.trim()) }),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line,
-                    focusedContainerColor = Card, unfocusedContainerColor = Card),
-            )
-        }
-        // Tools
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { current?.webView?.takeIf { it.canGoBack() }?.goBack() }) { Icon(Icons.Rounded.ChevronRight, "رجوع", tint = Ivory) }
-            IconButton(onClick = { current?.webView?.takeIf { it.canGoForward() }?.goForward() }) { Icon(Icons.Rounded.ChevronLeft, "تقديم", tint = Ivory) }
-            IconButton(onClick = { current?.webView?.reload() }) { Icon(Icons.Rounded.Refresh, "تحديث", tint = Ivory) }
-            Text(
-                current?.url?.let { Uri.parse(it).host?.removePrefix("www.") }.orEmpty(), color = Muted, fontSize = 12.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = { addSiteFor = current?.url }) { Icon(Icons.Rounded.StarBorder, "ضيفه لمواقع البحث", tint = Accent) }
-            IconButton(onClick = {
-                stay = !stay; Settings.setStayOnSite(context, stay)
-                message = if (stay) "«خليك في الموقع» شغال: مفيش تحويل لمواقع تانية" else "«خليك في الموقع» مقفول"
-            }) { Icon(if (stay) Icons.Rounded.Shield else Icons.Rounded.RemoveModerator, "خليك في الموقع", tint = if (stay) Accent else Muted) }
-            IconButton(onClick = {
-                desktop = !desktop; Settings.setDesktopMode(context, desktop)
-                message = if (desktop) "نسخة الكمبيوتر" else "نسخة الموبايل"
-            }) { Icon(if (desktop) Icons.Rounded.DesktopWindows else Icons.Rounded.PhoneAndroid, "نسخة الكمبيوتر", tint = if (desktop) Accent else Ivory) }
-            if (wide && state.tabs.size > 1) IconButton(onClick = { split = !split }) {
-                Icon(Icons.Rounded.VerticalSplit, "موقعين جنب بعض", tint = if (split) Accent else Ivory)
-            }
-        }
-        // One tab per site
-        if (state.tabs.size > 1) {
-            ScrollableTabRow(
-                selectedTabIndex = state.selected, containerColor = Bg, contentColor = Accent, edgePadding = 8.dp,
-                divider = { HorizontalDivider(color = Line) },
-            ) {
-                state.tabs.forEachIndexed { i, t ->
-                    Tab(selected = i == state.selected, onClick = { state.selected = i }, text = {
-                        Text(t.title, color = if (i == state.selected) Accent else Ivory, maxLines = 1)
-                    })
-                }
-            }
-        }
-        if (state.tabs.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("مفيش مواقع فيها بحث لسه.\nافتح موقع ودوّر فيه، وبعدين دوس ⭐.", color = Muted)
-            }
-        } else if (split && wide && state.tabs.size > 1) {
-            val other = (if (state.second == state.selected || state.second < 0) (state.selected + 1) % state.tabs.size else state.second)
-            Row(Modifier.fillMaxSize()) {
-                Pane(state.tabs[state.selected], Modifier.weight(1f).fillMaxHeight())
-                VerticalDivider(color = Line)
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    Row(Modifier.fillMaxWidth().background(Card).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(state.tabs[other].title, color = Accent, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { state.second = (other + 1) % state.tabs.size }) { Text("الموقع اللي بعده", color = Muted) }
-                    }
-                    Pane(state.tabs[other], Modifier.fillMaxSize())
-                }
-            }
-        } else {
-            current?.let { Pane(it, Modifier.fillMaxSize()) }
-        }
-    }
-
-    message?.let {
-        Box(Modifier.fillMaxSize().padding(bottom = 40.dp), contentAlignment = Alignment.BottomCenter) {
-            Text(it, color = Ivory, modifier = Modifier.background(Color(0xE62A0C11), RoundedCornerShape(12.dp))
-                .border(1.dp, Accent, RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 8.dp))
-        }
-    }
-
-    addSiteFor?.let { url ->
-        AddSiteDialog(url = url, words = state.query, onDismiss = { addSiteFor = null }) { site ->
-            Sites.add(context, site); addSiteFor = null
-            message = if (site.search != null) "اتضاف «${site.name}» لمواقع البحث" else "اتضاف «${site.name}» لمواقعك"
-        }
-    }
-}
 
 @Composable
 fun AddSiteDialog(url: String, words: String?, onDismiss: () -> Unit, onSave: (Site) -> Unit) {
@@ -482,7 +253,7 @@ fun SitesRow(onOpen: (Site) -> Unit, onAdd: () -> Unit) {
  * Highlights x264 copies (720p in gold) and fades x265/HEVC/4K ones, which the server can't
  * shrink fast enough. Re-runs when the page adds results later.
  */
-private const val SAVER_MARK_JS = """
+internal const val SAVER_MARK_JS = """
 (function(){
   if (window.__bathMark) return; window.__bathMark = 1;
   var good = /x\.?264|h\.?264|avc/i, best = /720p/i, bad = /x\.?265|h\.?265|hevc|2160p|\b4k\b|uhd/i;
