@@ -176,6 +176,29 @@ object ServerApi {
         }.getOrDefault(0L to "")
     }
 
+    /**
+     * Starts the server on a file before the player asks: TorrServer preloads its start and
+     * bath-tx probes it, so the first picture comes sooner. Fire-and-forget.
+     */
+    fun warm(hash: String, file: ServerFile) {
+        Thread {
+            runCatching {
+                val c = URL("$url/stream?link=$hash&index=${file.id}&preload").openConnection() as HttpURLConnection
+                c.connectTimeout = 6_000; c.readTimeout = 60_000
+                c.setRequestProperty("Authorization", authHeader)
+                try { c.responseCode } finally { c.disconnect() }
+            }
+        }.start()
+        Thread {
+            runCatching {
+                val c = URL("$txBase/info?hash=$hash&index=${file.id}").openConnection() as HttpURLConnection
+                c.connectTimeout = 6_000; c.readTimeout = 90_000
+                c.setRequestProperty("Authorization", authHeader)
+                try { c.responseCode } finally { c.disconnect() }
+            }
+        }.start()
+    }
+
     suspend fun saverAvailable(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val c = URL("$txBase/echo").openConnection() as HttpURLConnection
@@ -199,7 +222,7 @@ object ServerApi {
                     while (true) {
                         if (isCancelled()) return
                         val n = input.read(buf); if (n < 0) break
-                        o.write(buf, 0, n); done += n
+                        o.write(buf, 0, n); done += n; DataMeter.add(n.toLong())
                         if (done - last > 500_000) { onProgress(done); last = done }
                     }
                 }
@@ -240,6 +263,7 @@ object ServerApi {
                         if (n < 0) break
                         raf.write(buf, 0, n)
                         done += n
+                        DataMeter.add(n.toLong())
                         if (done - last > 1_000_000) { onProgress(done); last = done }
                     }
                 }

@@ -271,7 +271,11 @@ fun BrowseScreen(
                 if (isAd(request.url.host)) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { tab.loading = true; tab.url = url }
-            override fun onPageFinished(view: WebView, url: String) { tab.loading = false; tab.url = url }
+            override fun onPageFinished(view: WebView, url: String) {
+                tab.loading = false; tab.url = url
+                // In «توفير الباقة», make the copies the server can shrink stand out.
+                if (Settings.serverOn(view.context) && Settings.saverProfile(view.context) != "orig") view.evaluateJavascript(SAVER_MARK_JS, null)
+            }
         }
         setDownloadListener { url, _, _, mime, _ ->
             if (mime == "application/x-bittorrent" || url.endsWith(".torrent", true)) fetchTorrent(url, this.url)
@@ -472,3 +476,31 @@ fun SitesRow(onOpen: (Site) -> Unit, onAdd: () -> Unit) {
         )
     }
 }
+
+
+/**
+ * Highlights x264 copies (720p in gold) and fades x265/HEVC/4K ones, which the server can't
+ * shrink fast enough. Re-runs when the page adds results later.
+ */
+private const val SAVER_MARK_JS = """
+(function(){
+  if (window.__bathMark) return; window.__bathMark = 1;
+  var good = /x\.?264|h\.?264|avc/i, best = /720p/i, bad = /x\.?265|h\.?265|hevc|2160p|\b4k\b|uhd/i;
+  function mark(){
+    var as = document.querySelectorAll('a:not([data-bath])');
+    for (var i = 0; i < as.length; i++) {
+      var a = as[i], t = (a.textContent || '') + ' ' + (a.getAttribute('title') || '');
+      a.setAttribute('data-bath', '1');
+      if (t.length < 8) continue;
+      if (bad.test(t)) { a.style.opacity = '0.45'; }
+      else if (good.test(t)) {
+        a.style.outline = best.test(t) ? '2px solid #E2B45A' : '1px dashed #E2B45A';
+        a.style.borderRadius = '4px';
+      }
+    }
+  }
+  mark();
+  new MutationObserver(function(){ clearTimeout(window.__bathT); window.__bathT = setTimeout(mark, 300); })
+    .observe(document.body, {childList: true, subtree: true});
+})();
+"""

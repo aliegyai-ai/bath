@@ -35,6 +35,7 @@ class DownloadService : Service() {
         super.onCreate()
         TorrentEngine.init(applicationContext)
         Downloads.init(applicationContext)
+        DataMeter.init(applicationContext)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "تحميل الفيديوهات", NotificationManager.IMPORTANCE_LOW))
         ServiceCompat.startForeground(

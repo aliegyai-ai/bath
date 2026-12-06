@@ -192,6 +192,15 @@ fun PlayerScreen(
     var txDuration by remember { mutableLongStateOf(0L) }
     /** The server can't shrink HEVC (x265) fast enough → suggest an x264 copy. */
     var heavyCodec by remember { mutableStateOf(false) }
+    /** Small x265 files are sent as they are (the phone decodes them in hardware). */
+    var passthroughChecked by remember { mutableStateOf(false) }
+    /** «جودة تتظبط لوحدها»: dropped to 360p because of stalls; goes back up after a calm stretch. */
+    var autoDowned by remember { mutableStateOf(false) }
+    val stalls = remember { mutableListOf<Long>() }
+    var lastStall by remember { mutableLongStateOf(0L) }
+    var everPlayed by remember { mutableStateOf(false) }
+    val meterStart = remember { DataMeter.total.value }
+    val meter by DataMeter.total.collectAsState()
     var txWasOn by remember { mutableStateOf(false) }
 
     /** Position in the whole video (in saver mode the stream starts at txBase). */
@@ -330,6 +339,18 @@ fun PlayerScreen(
         val info = ServerApi.info(sv.hash, sv.file)
         if (txDuration == 0L) txDuration = info.first
         heavyCodec = info.second == "hevc"
+        val durSec = info.first / 1000.0
+        if (heavyCodec && !passthroughChecked && durSec > 60 && sv.file.size > 0) {
+            passthroughChecked = true
+            val mbPerHour = sv.file.size / 1_000_000.0 / (durSec / 3600)
+            // ≈ 700 MB/hour or less: about what 480p costs anyway, so don't shrink it.
+            if (mbPerHour <= 700) {
+                lastPos = absPos(player)
+                profile = "orig"
+                heavyCodec = false
+                message = "النسخة دي x265 صغيرة (حوالي ${mbPerHour.toInt()} ميجا/ساعة) — شغالة زي ما هي"
+            }
+        }
     }
 
     // Arabic subtitle from the internet if none came with the video.
@@ -371,6 +392,21 @@ fun PlayerScreen(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY) everPlayed = true
+                if (state == Player.STATE_BUFFERING && everPlayed && isTx()) {
+                    val now = System.currentTimeMillis()
+                    lastStall = now
+                    stalls.removeAll { now - it > 90_000 }
+                    stalls += now
+                    if (profile == "480" && stalls.size >= 2) {
+                        stalls.clear()
+                        everPlayed = false
+                        autoDowned = true
+                        txBase = absPos(player)
+                        profile = "360"
+                        message = "النت ضعيف — نزلت لـ 360p عشان ميقطّعش"
+                    }
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -413,9 +449,17 @@ fun PlayerScreen(
             duration = absDur(player)
             if (position > 0) lastPos = position
             if (++n % 10 == 0 && position > 0) Settings.savePosition(context, key, position, duration)
+            if (autoDowned && isTx() && playing && lastStall > 0 && System.currentTimeMillis() - lastStall > 300_000) {
+                autoDowned = false
+                stalls.clear()
+                everPlayed = false
+                txBase = absPos(player)
+                profile = "480"
+                message = "النت اتحسن — رجعت لـ 480p"
+            }
             if (server != null && n % 4 == 0) runCatching {
                 ServerApi.get(server.hash)?.let { st ->
-                    stats = "السيرفر: ${formatSpeed(st.speed.toLong())}  •  ${st.activePeers}/${st.totalPeers} مصدر"
+                    stats = "السيرفر: ${formatSpeed(st.speed.toLong())}  •  ${st.activePeers}/${st.totalPeers} مصدر  •  سحبت ${formatSize(meter - meterStart)}"
                 }
                 // Show how far ahead the player has buffered from the server.
                 val d = if (isTx()) 0L else player.duration
@@ -602,7 +646,7 @@ fun PlayerScreen(
                 onFull = { goFull(!full) },
                 onBack = { if (full) goFull(false) else onBack() },
                 onSheet = { sheet = it; touchTick++ },
-                qualityLabel = versions.getOrNull(currentVersion)?.label,
+                qualityLabel = if (tx) "توفير\u00A0${profile}p" else versions.getOrNull(currentVersion)?.label,
                 speed = speed,
             )
             message?.let {
@@ -783,6 +827,7 @@ fun PlayerScreen(
                             SheetRow(label, selected = (if (saverOk) profile else "orig") == p) {
                                 val at = absPos(player)
                                 saverOk = true
+                                autoDowned = false
                                 if (p != "orig") txBase = at else lastPos = at
                                 profile = p
                                 Settings.setSaverProfile(context, p)

@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
         Settings.init(applicationContext)
         ServerApi.init(applicationContext)
         Downloads.init(applicationContext)
+        DataMeter.init(applicationContext)
         Sites.init(applicationContext)
         if (Downloads.hasActive()) DownloadService.start(applicationContext)
         handleIntent(intent)
@@ -363,7 +364,11 @@ fun App(
                 videos.isEmpty() -> Screen.Failed("التورنت ده مفيهوش فيديو. لو فيه صور أو كتب، حمّله من «التحميلات».")
                 videos.size == 1 || pref == "best" -> playServer(hash, videos[0], versions, 0, 0)
                 pref == "smallest" -> videos.minBy { it.size }.let { f -> playServer(hash, f, versions, versions.indexOfFirst { it.fileIndex == f.id }, 0) }
-                else -> Screen.ServerPick(hash, videos)
+                else -> {
+                    // Get the biggest file going while the user is still choosing.
+                    ServerApi.warm(hash, videos.maxBy { it.size })
+                    Screen.ServerPick(hash, videos)
+                }
             }
         }
     }
@@ -1179,6 +1184,16 @@ fun SettingsScreen() {
                         listOf("orig" to "الأصلية", "480" to "موفّر 480p", "360" to "موفّر جداً 360p"),
                         Settings.saverProfile(context),
                     ) { Settings.setSaverProfile(context, it); changed() }
+                    var meterTick by remember { mutableIntStateOf(0) }
+                    val thisMonth = remember(meterTick) { DataMeter.month(0) }
+                    val lastMonth = remember(meterTick) { DataMeter.month(1) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("استهلاك الباقة من السيرفر")
+                            Text("الشهر ده: ${formatSize(thisMonth)}  •  اللي فات: ${formatSize(lastMonth)}", color = Muted, fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { DataMeter.reset(); meterTick++ }) { Text("صفّر", color = Accent) }
+                    }
                     var url by remember { mutableStateOf(ServerApi.url) }
                     var user by remember { mutableStateOf(ServerApi.user) }
                     var pass by remember { mutableStateOf(ServerApi.password) }

@@ -130,6 +130,7 @@ class TorrentDataSource(private val stream: ActiveStream) : BaseDataSource(true)
 class RoutingDataSource(private val context: android.content.Context, private val stream: ActiveStream?) : DataSource {
     private val listeners = mutableListOf<TransferListener>()
     private var current: DataSource? = null
+    private var counted = false   // server traffic → «عدّاد الاستهلاك»
 
     override fun addTransferListener(transferListener: TransferListener) {
         listeners += transferListener
@@ -150,15 +151,21 @@ class RoutingDataSource(private val context: android.content.Context, private va
         }
         listeners.forEach { ds.addTransferListener(it) }
         current = ds
+        counted = !isTorrent && (scheme == "http" || scheme == "https")
+        DataMeter.init(context)
         return ds.open(dataSpec)
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        current?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val n = current?.read(buffer, offset, length) ?: return C.RESULT_END_OF_INPUT
+        if (counted && n > 0) DataMeter.add(n.toLong())
+        return n
+    }
 
     override fun getUri(): Uri? = current?.uri
 
     override fun close() {
+        if (counted) DataMeter.flush()
         current?.close()
         current = null
     }
