@@ -488,7 +488,11 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
     val pick = tab.chosen
     val forFilm = tab.found.filter { pick == null || tab.showAll || Tmdb.matches(it.title, pick) }
     val hidden = tab.found.size - forFilm.size
-    val shown = forFilm.filter { qual == null || it.quality == qual }
+    val byQual = forFilm.filter { qual == null || it.quality == qual }
+    val dubMode = tab.dub || tab.queries != null
+    fun dubbed(h: ServerApi.SearchHit) = h.dub || tab.arabic.containsKey(h.magnet) && tab.arabic[h.magnet] != false
+    val nonDub = if (dubMode) byQual.count { !dubbed(it) } else 0
+    val shown = if (dubMode && !tab.showNonDub) byQual.filter { dubbed(it) } else byQual
     LazyColumn(modifier, state = rememberLazyListState(), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -549,7 +553,7 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
                         when (tab.engine) {
                             "…" -> if (tab.dub || tab.queries != null) "بيدوّر على المدبلج في كل المواقع… (ممكن ياخد نص دقيقة)" else "بيدوّر في كل المواقع… (ممكن ياخد نص دقيقة)"
                             else -> "لقيت ${tab.found.size} نتيجة — الأكثر مصادر الأول" + (if (saver) "، وx264 قبل x265" else "") +
-                                (if (tab.dub || tab.queries != null) "، والمدبلج الأول" else "")
+                                (if (dubMode) " — بعرض المدبلج بس (${tab.found.size - nonDub})" else "")
                         },
                         color = Muted, fontSize = 12.sp,
                     )
@@ -560,35 +564,27 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
                     Text(if (tab.showAll) "اعرض الفيلم ده بس" else "خبّيت $hidden نتيجة مش للفيلم ده — اعرضهم", color = Accent, fontSize = 13.sp)
                 }
             }
-            if (tab.engine == "ok" && shown.isEmpty()) item {
+            if (dubMode) extraSections(tab)
+            if (dubMode && tab.engine == "ok" && shown.isEmpty()) item {
+                Text(
+                    "ملقيتش تورنت مدبلج لـ «${pick?.title?.ifBlank { null } ?: pick?.english ?: tab.query}»" +
+                        (if (tab.arabic.values.any { it == null }) " لسه — بيكشف الصوت جوّه النسخ…" else "") + " — بص على تليجرام والأرشيف فوق",
+                    color = Ivory, fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
+            if (dubMode && nonDub > 0) item {
+                TextButton(onClick = { tab.showNonDub = !tab.showNonDub }) {
+                    Text(if (tab.showNonDub) "خبّي اللي مش مدبلج" else "اعرض $nonDub نتيجة مش مدبلجة", color = Accent, fontSize = 13.sp)
+                }
+            }
+            if (!dubMode && tab.engine == "ok" && shown.isEmpty()) item {
                 Text("ملقيتش نتايج" + (if (qual != null) " بالجودة دي" else "") + ". جرّب كلمات أقل، أو اسم الفيلم بالإنجليزي.",
                     color = Muted, modifier = Modifier.padding(vertical = 16.dp))
             }
             items(shown, key = { "e" + it.magnet + it.grab + it.title }) { h ->
                 EngineCard(h, saver, if (tab.arabic.containsKey(h.magnet)) tab.arabic[h.magnet] ?: NULL_CHECKING else null)
             }
-            if (tab.tgState == "…" || tab.tgState == "ok") item { TgResults(tab) }
-            if (tab.archive.isNotEmpty()) {
-                item { SectionTitle("📼 من أرشيف الإنترنت") }
-                items(tab.archive, key = { "a" + it.id }) { h ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card).border(1.dp, Line, RoundedCornerShape(14.dp))
-                            .combinedClickable(onClick = { Browser.playArchive(h) }, onLongClick = { Browser.open(h.page, null, "الأرشيف") })
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(h.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
-                            Text("أرشيف الإنترنت • ${h.downloads} مشاهدة" + (if (h.year.isNotBlank()) " • ${h.year}" else ""), color = Muted, fontSize = 12.sp)
-                        }
-                        FilledIconButton(onClick = { Browser.playArchive(h) },
-                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent, contentColor = Bg)) {
-                            Icon(Icons.Rounded.PlayArrow, "شغّل")
-                        }
-                    }
-                }
-            }
+            if (!dubMode) extraSections(tab)
             if (tab.engine == "ok" && !tab.sitesSearched) item {
                 OutlinedButton(onClick = { Browser.runSiteSearch(tab) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                     Icon(Icons.Rounded.TravelExplore, null, tint = Accent); Spacer(Modifier.width(8.dp)); Text("دوّر في مواقعي كمان", color = Ivory)
@@ -648,6 +644,33 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
                         Spacer(Modifier.weight(1f))
                         Text(h.siteName, color = Muted, fontSize = 12.sp)
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Telegram and the Internet Archive (above the torrents in «مدبلج» mode: that's where dubbed stuff mostly lives). */
+@kotlin.OptIn(ExperimentalFoundationApi::class)
+private fun androidx.compose.foundation.lazy.LazyListScope.extraSections(tab: BrowseTab) {
+    if (tab.tgState == "…" || tab.tgState == "ok") item { TgResults(tab) }
+    if (tab.archive.isNotEmpty()) {
+        item { SectionTitle("📼 من أرشيف الإنترنت") }
+        items(tab.archive, key = { "a" + it.id }) { h ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card).border(1.dp, Line, RoundedCornerShape(14.dp))
+                    .combinedClickable(onClick = { Browser.playArchive(h) }, onLongClick = { Browser.open(h.page, null, "الأرشيف") })
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(h.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                    Text("أرشيف الإنترنت • ${h.downloads} مشاهدة" + (if (h.year.isNotBlank()) " • ${h.year}" else ""), color = Muted, fontSize = 12.sp)
+                }
+                FilledIconButton(onClick = { Browser.playArchive(h) },
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent, contentColor = Bg)) {
+                    Icon(Icons.Rounded.PlayArrow, "شغّل")
                 }
             }
         }

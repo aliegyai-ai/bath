@@ -68,6 +68,8 @@ class BrowseTab(
     val tgChannels = mutableStateListOf<TgChannel>()
     var tgState by mutableStateOf("")
     var tgMore by mutableStateOf(false)
+    /** «مدبلج» mode hides what isn't dubbed; this shows it anyway. */
+    var showNonDub by mutableStateOf(false)
     /** Arabic audio found inside a result (server checked): magnet → true/false/null(checking). */
     val arabic = mutableStateMapOf<String, Boolean?>()
     val id = nextId++
@@ -310,12 +312,16 @@ object Browser {
         }
     }
 
+    /** Releases that often carry several audio tracks (so maybe an Arabic one): checked first. */
+    private val MAYBE_ARABIC = Regex("""(?i)multi|remux|dual|arab|\bar\b|عرب""")
+
     /** The server looks inside the best few results for an Arabic audio track. */
     private fun probeArabic(tab: BrowseTab, ctx: Context) {
         if (!Settings.arabicAudio(ctx) && !tab.dub && tab.queries == null) return
         val p = tab.chosen
         val cands = tab.found.filter { it.magnet.isNotBlank() && (p == null || tab.showAll || Tmdb.matches(it.title, p)) }
-            .sortedByDescending { it.seeders }.take(8)
+            .sortedWith(compareBy<ServerApi.SearchHit> { if (MAYBE_ARABIC.containsMatchIn(it.title)) 0 else 1 }.thenByDescending { it.seeders })
+            .take(15)
         cands.forEach { tab.arabic[it.magnet] = null }
         val sem = kotlinx.coroutines.sync.Semaphore(3)
         cands.forEach { h ->
