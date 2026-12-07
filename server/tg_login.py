@@ -20,9 +20,23 @@ if not os.path.exists(api_file):
 with open(api_file) as f:
     a = json.load(f)
 
+def phone():
+    """+20… أو 01… (رقم مصري) — الاتنين ماشيين."""
+    p = "".join(ch for ch in input("رقم الحساب الاحتياطي (مثلاً 010… أو +2010…): ") if ch.isdigit() or ch == "+")
+    p = p.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    if p.startswith("00"):
+        p = "+" + p[2:]
+    elif p.startswith("0"):
+        p = "+20" + p[1:]
+    elif not p.startswith("+"):
+        p = "+" + p
+    print("الرقم:", p[:4] + "…" + p[-3:])
+    return p
+
+
 client = TelegramClient(os.path.join(DIR, "bath"), a["api_id"], a["api_hash"], device_model="bath server", app_version="bath")
 client.start(
-    phone=lambda: input("رقم الحساب الاحتياطي بالكود الدولي (مثلاً +2010…): ").strip(),
+    phone=phone,
     code_callback=lambda: input("الكود اللي وصلك في تليجرام: ").strip(),
     password=lambda: getpass.getpass("باسورد التحقق بخطوتين (مش هيظهر): "),
 )
