@@ -46,7 +46,11 @@ data class Hit(
  * One open tab. A web page (with its own back history inside the WebView), the merged
  * results of a search ([query] != null), or a start page (empty url).
  */
-class BrowseTab(title: String, val site: Site?, startUrl: String, val query: String? = null) {
+class BrowseTab(
+    title: String, val site: Site?, startUrl: String, val query: String? = null,
+    /** «مدبلج عربي» search, and ready-made searches (several queries at once) from the home chips. */
+    val dub: Boolean = false, val queries: List<String>? = null,
+) {
     val id = nextId++
     var title by mutableStateOf(title)
     var url by mutableStateOf(startUrl)
@@ -61,6 +65,12 @@ class BrowseTab(title: String, val site: Site?, startUrl: String, val query: Str
     val siteStatus = mutableStateMapOf<String, String>()   // site id → "…" / count / "✗"
     var searching by mutableStateOf(false)
     var searched = false
+
+    // «بحث في كل حاجة» (the server's search engine)
+    val found = mutableStateListOf<ServerApi.SearchHit>()
+    /** "" not yet · "…" searching · "ok" · "off" (no server search → your sites instead) */
+    var engine by mutableStateOf("")
+    var sitesSearched by mutableStateOf(false)
 
     companion object { private var nextId = 1L }
 }
@@ -78,6 +88,9 @@ object Browser {
     // The screen points these at the app; pages call them.
     var onMagnet: (String) -> Unit = {}
     var onTorrentBytes: (ByteArray, String) -> Unit = { _, _ -> }
+    /** Straight to playing / downloading (the result cards' ▶ and ⬇). */
+    var onPlayInput: (Input) -> Unit = {}
+    var onDownloadInput: (Input) -> Unit = {}
     var message by mutableStateOf<String?>(null)
     /** A link you long-pressed (shows the link menu). */
     var linkMenu by mutableStateOf<String?>(null)
@@ -98,7 +111,10 @@ object Browser {
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
                 val site = Sites.list.value.firstOrNull { it.id == o.optString("s") }
-                tabs += BrowseTab(o.optString("t"), site, o.optString("u"), o.optString("q").ifBlank { null })
+                tabs += BrowseTab(
+                    o.optString("t"), site, o.optString("u"), o.optString("q").ifBlank { null },
+                    o.optBoolean("d"), o.optString("qs").ifBlank { null }?.split("|"),
+                )
             }
             selected = prefs!!.getInt("sel", 0).coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
         }
@@ -119,7 +135,8 @@ object Browser {
     fun save() {
         val a = JSONArray()
         tabs.forEach { t ->
-            a.put(JSONObject().put("t", t.title).put("s", t.site?.id ?: "").put("u", t.url).put("q", t.query ?: ""))
+            a.put(JSONObject().put("t", t.title).put("s", t.site?.id ?: "").put("u", t.url).put("q", t.query ?: "")
+                .put("d", t.dub).put("qs", t.queries?.joinToString("|") ?: ""))
         }
         prefs?.edit()?.putString("tabs", a.toString())?.putInt("sel", selected)?.apply()
     }
@@ -162,14 +179,69 @@ object Browser {
         } else open(u)
     }
 
-    /** A merged search over all your sites, in its own tab (reusing a start-page tab). */
-    fun search(q: String) {
-        val t = BrowseTab("بحث: $q", null, "", q)
+    /** A search in its own tab (reusing a start-page tab): the server's engine, or your sites. */
+    fun search(q: String, dub: Boolean = false) {
+        val t = BrowseTab((if (dub) "🎙️ " else "بحث: ") + q, null, "", q, dub)
         val cur = current
         if (cur != null && cur.isStart) {
             tabs[selected] = t; save()
         } else add(t)
         runSearch(t)
+    }
+
+    /** Ready-made searches (home chips like «كرتون مدبلج»): several queries, dubbed first. */
+    fun searchPreset(label: String, queries: List<String>) {
+        val t = BrowseTab("🎙️ $label", null, "", label, false, queries)
+        add(t)
+        runSearch(t)
+    }
+
+    /** Same search again with «مدبلج عربي» on/off (replaces the tab). */
+    fun toggleDub(tab: BrowseTab) {
+        val i = tabs.indexOf(tab).takeIf { it >= 0 } ?: return
+        val t = BrowseTab((if (!tab.dub) "🎙️ " else "بحث: ") + tab.query, null, "", tab.query, !tab.dub, tab.queries)
+        tabs[i] = t; save()
+        runSearch(t)
+    }
+
+    fun runSearch(tab: BrowseTab) {
+        val ctx = app ?: return
+        val q = tab.query ?: return
+        tab.searched = true
+        if (!Settings.serverOn(ctx)) { tab.engine = "off"; runSiteSearch(tab); return }
+        tab.engine = "…"
+        tab.found.clear()
+        scope.launch {
+            val r = ServerApi.search(tab.queries ?: listOf(q), tab.dub)
+            if (r == null) { tab.engine = "off"; runSiteSearch(tab); return@launch }
+            tab.found.addAll(sortFound(r, ctx, dubFirst = tab.dub || tab.queries != null))
+            tab.engine = "ok"
+        }
+    }
+
+    private fun sortFound(l: List<ServerApi.SearchHit>, ctx: Context, dubFirst: Boolean): List<ServerApi.SearchHit> {
+        val saver = Settings.serverOn(ctx) && Settings.saverProfile(ctx) != "orig"
+        return l.sortedWith(
+            compareBy<ServerApi.SearchHit> { if (dubFirst && it.dub) 0 else 1 }
+                .thenBy { if (saver && (it.codec == "x265" || it.quality == "2160p")) 1 else 0 }
+                .thenByDescending { it.seeders },
+        )
+    }
+
+    /** A result card's ▶ / ⬇: its magnet, or the server fetches it first. */
+    fun use(h: ServerApi.SearchHit, play: Boolean) {
+        scope.launch {
+            val input: Input? = if (h.magnet.isNotBlank()) Input.Magnet(h.magnet) else h.grab?.let { g ->
+                message = "بيجيب الرابط من الموقع…"
+                when (val r = ServerApi.grab(g)) {
+                    is String -> Input.Magnet(r)
+                    is ByteArray -> Input.TorrentBytes(r, h.title)
+                    else -> null
+                }
+            }
+            if (input == null) message = "الموقع ده مرجّعش رابط — جرّب نتيجة تانية"
+            else if (play) onPlayInput(input) else onDownloadInput(input)
+        }
     }
 
     private fun add(t: BrowseTab) {
@@ -342,12 +414,13 @@ object Browser {
     private val RELEASE = Regex("""(?i)(2160p|1080p|720p|576p|480p|4k|x\.?26[45]|h\.?26[45]|hevc|xvid|web-?dl|webrip|blu-?ray|brrip|bdrip|hdtv|\bs\d{1,2}e\d{1,2}\b|\b(19|20)\d{2}\b|\.(mkv|mp4|avi|epub|pdf))""")
     private val SIZE = Regex("""(?i)(\d+(?:[.,]\d+)?)\s?(TB|GB|MB|GiB|MiB|TiB)\b""")
 
-    /** Loads every site's search page in a hidden page and pulls the result links out of it. */
+    /** Your own sites: loads each one's search page in a hidden page and pulls the result links out. */
     @SuppressLint("SetJavaScriptEnabled")
-    fun runSearch(tab: BrowseTab) {
+    fun runSiteSearch(tab: BrowseTab) {
         val ctx = app ?: return
         val q = tab.query ?: return
         tab.searched = true
+        tab.sitesSearched = true
         tab.hits.clear(); tab.siteStatus.clear()
         val sites = Sites.list.value.filter { it.search != null }
         if (sites.isEmpty()) { tab.searching = false; return }

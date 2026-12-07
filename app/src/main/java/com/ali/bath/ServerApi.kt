@@ -157,23 +157,83 @@ object ServerApi {
     private val txBase: String
         get() = Uri.parse(url).let { u -> "${u.scheme ?: "http"}://${u.host}:8091" }
 
-    fun txUrl(hash: String, file: ServerFile, profile: String, startSec: Double): String =
-        "$txBase/tx?hash=$hash&index=${file.id}&p=$profile&ss=${String.format(java.util.Locale.US, "%.2f", startSec)}"
+    fun txUrl(hash: String, file: ServerFile, profile: String, startSec: Double, audio: Int = 0): String =
+        "$txBase/tx?hash=$hash&index=${file.id}&p=$profile&ss=${String.format(java.util.Locale.US, "%.2f", startSec)}&a=$audio"
 
     /** Video length in ms (asked once; the server probes the file). 0 = unknown. */
     suspend fun duration(hash: String, file: ServerFile): Long = info(hash, file).first
 
-    /** (length in ms, video codec like "h264"/"hevc" or ""). */
-    suspend fun info(hash: String, file: ServerFile): Pair<Long, String> = withContext(Dispatchers.IO) {
+    /** What the server knows about a file: [first] = length in ms, [second] = video codec, and its audio tracks. */
+    data class TxInfo(val first: Long, val second: String, val audio: List<TxAudio> = emptyList())
+    data class TxAudio(val index: Int, val lang: String, val title: String) {
+        val isArabic get() = lang in setOf("ar", "ara", "arb", "arz") || title.contains("arab", true) || title.contains("عرب")
+    }
+
+    suspend fun info(hash: String, file: ServerFile): TxInfo = withContext(Dispatchers.IO) {
         runCatching {
             val c = URL("$txBase/info?hash=$hash&index=${file.id}").openConnection() as HttpURLConnection
             c.connectTimeout = 6_000; c.readTimeout = 90_000
             c.setRequestProperty("Authorization", authHeader)
             try {
                 val o = JSONObject(c.inputStream.use { String(it.readBytes()) })
-                (o.optDouble("duration", 0.0) * 1000).toLong() to o.optString("vcodec")
+                val a = o.optJSONArray("audio")
+                val audio = (0 until (a?.length() ?: 0)).map { k ->
+                    val x = a!!.getJSONObject(k)
+                    TxAudio(x.optInt("i", k), x.optString("lang"), x.optString("title"))
+                }
+                TxInfo((o.optDouble("duration", 0.0) * 1000).toLong(), o.optString("vcodec"), audio)
             } finally { c.disconnect() }
-        }.getOrDefault(0L to "")
+        }.getOrDefault(TxInfo(0L, ""))
+    }
+
+    // ───────────── «بحث في كل حاجة» (Prowlarr on the server, through bath-tx) ─────────────
+
+    data class SearchHit(
+        val title: String, val size: Long, val seeders: Int, val leechers: Int, val site: String,
+        val date: String, val magnet: String, val dub: Boolean, val grab: String?,
+    ) {
+        val quality: String? get() = Regex("""(?i)(2160p|1080p|720p|576p|480p|4k)""").find(title)?.value?.lowercase()?.let { if (it == "4k") "2160p" else it }
+        val codec: String? get() = when {
+            Regex("""(?i)x\.?265|h\.?265|hevc""").containsMatchIn(title) -> "x265"
+            Regex("""(?i)x\.?264|h\.?264|\bavc\b""").containsMatchIn(title) -> "x264"
+            else -> null
+        }
+    }
+
+    /** Searches every public torrent site the server knows. Null = search isn't set up / not reachable. */
+    suspend fun search(queries: List<String>, dub: Boolean): List<SearchHit>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val q = java.net.URLEncoder.encode(queries.joinToString("|"), "UTF-8")
+            val c = URL("$txBase/search?q=$q&dub=${if (dub) 1 else 0}").openConnection() as HttpURLConnection
+            c.connectTimeout = 6_000; c.readTimeout = 120_000
+            c.setRequestProperty("Authorization", authHeader)
+            try {
+                if (c.responseCode != 200) return@runCatching null
+                val a = JSONObject(c.inputStream.use { String(it.readBytes()) }).getJSONArray("results")
+                (0 until a.length()).map { k ->
+                    val x = a.getJSONObject(k)
+                    SearchHit(
+                        x.optString("title"), x.optLong("size"), x.optInt("seeders"), x.optInt("leechers"),
+                        x.optString("site"), x.optString("date"), x.optString("magnet"), x.optBoolean("dub"),
+                        x.optString("grab").ifBlank { null },
+                    )
+                }
+            } finally { c.disconnect() }
+        }.getOrNull()
+    }
+
+    /** A result that came without a magnet: the server fetches it. → magnet string or .torrent bytes. */
+    suspend fun grab(id: String): Any? = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = URL("$txBase/grab?id=${java.net.URLEncoder.encode(id, "UTF-8")}").openConnection() as HttpURLConnection
+            c.connectTimeout = 6_000; c.readTimeout = 60_000
+            c.setRequestProperty("Authorization", authHeader)
+            try {
+                if (c.responseCode != 200) return@runCatching null
+                val body = c.inputStream.use { it.readBytes() }
+                if (c.contentType?.contains("json") == true) JSONObject(String(body)).optString("magnet").ifBlank { null } else body
+            } finally { c.disconnect() }
+        }.getOrNull()
     }
 
     /**

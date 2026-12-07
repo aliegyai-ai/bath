@@ -81,7 +81,9 @@ jobs:
           mkdir -p px/conf && printf 'block_global: false\nstream_large_bodies: 3m\n' > px/conf/config.yaml
           (BATH_SHRINK_STATS=$PWD/px/stats.json nohup px/bin/mitmdump -q --listen-port 8093 --set confdir=$PWD/px/conf -s server/bath_shrink.py > ts/proxy.log 2>&1 &)
           sleep 6; ls px/conf || true
-          (TS_DIR=$PWD/ts BATH_PROXY_DIR=$PWD/px nohup python3 server/bath_tx.py > ts/tx.log 2>&1 &)
+          mkdir -p srch && echo testkey > srch/apikey
+          (nohup python3 .github/fake_prowlarr.py > ts/prowlarr.log 2>&1 &)
+          (TS_DIR=$PWD/ts BATH_PROXY_DIR=$PWD/px BATH_SEARCH_DIR=$PWD/srch nohup python3 server/bath_tx.py > ts/tx.log 2>&1 &)
           sleep 2; curl -s http://127.0.0.1:8091/echo; echo
 
       - name: Open the app on an emulator
@@ -160,6 +162,17 @@ jobs:
             cp px/stats.json proxy_stats.json 2>/dev/null || echo '{}' > proxy_stats.json
             cat proxy_stats.json; echo
             adb logcat -d | grep -iE "proxy|ssl|cert" | tail -30 > saver_log.txt || true
+            # Search in every site (server's engine): the address bar → «sintel»
+            adb shell input tap 160 56 || true
+            sleep 1
+            adb shell input keycombination 113 29 || true
+            adb shell input keyevent KEYCODE_DEL || true
+            adb shell input text "sintel" || true
+            adb shell input keyevent KEYCODE_ENTER || true
+            sleep 12
+            adb shell input keyevent KEYCODE_BACK || true
+            sleep 1
+            adb shell screencap -p /sdcard/search_engine.png || true; adb pull /sdcard/search_engine.png search_engine.png || true
             adb shell am force-stop com.ali.bath || true
             adb shell am start -n com.ali.bath/.MainActivity || true
             sleep 3

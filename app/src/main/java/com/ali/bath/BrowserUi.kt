@@ -58,9 +58,14 @@ fun BrowseScreen(
     onClose: () -> Unit,
     onMagnet: (String) -> Unit,
     onTorrentBytes: (ByteArray, String) -> Unit,
+    onPlayInput: (Input) -> Unit,
+    onDownloadInput: (Input) -> Unit,
 ) {
     val context = LocalContext.current
-    SideEffect { Browser.onMagnet = onMagnet; Browser.onTorrentBytes = onTorrentBytes }
+    SideEffect {
+        Browser.onMagnet = onMagnet; Browser.onTorrentBytes = onTorrentBytes
+        Browser.onPlayInput = onPlayInput; Browser.onDownloadInput = onDownloadInput
+    }
     val tabs = Browser.tabs
     val current = Browser.current
     var stay by remember { mutableStateOf(Settings.stayOnSite(context)) }
@@ -443,61 +448,142 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
     val context = LocalContext.current
     val sites by Sites.list.collectAsState()
     val saver = Settings.serverOn(context) && Settings.saverProfile(context) != "orig"
+    var qual by remember(tab.id) { mutableStateOf<String?>(null) }
+    val shown = tab.found.filter { qual == null || it.quality == qual }
     LazyColumn(modifier, state = rememberLazyListState(), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("«${tab.query}»", fontFamily = Ruqaa, fontSize = 20.sp, color = Accent, modifier = Modifier.weight(1f),
-                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
-                    if (tab.searching) CircularProgressIndicator(Modifier.size(20.dp), color = Accent, strokeWidth = 2.dp)
-                    else IconButton(onClick = { Browser.runSearch(tab) }) { Icon(Icons.Rounded.Refresh, "دوّر تاني", tint = Ivory) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("«${tab.query}»", fontFamily = Ruqaa, fontSize = 20.sp, color = Accent, modifier = Modifier.weight(1f),
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                if (tab.engine == "…" || tab.searching) CircularProgressIndicator(Modifier.size(20.dp), color = Accent, strokeWidth = 2.dp)
+                else IconButton(onClick = { Browser.runSearch(tab) }) { Icon(Icons.Rounded.Refresh, "دوّر تاني", tint = Ivory) }
+            }
+        }
+
+        if (tab.engine != "off" && tab.engine != "") {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (tab.queries == null) FilterChip(
+                            selected = tab.dub, onClick = { Browser.toggleDub(tab) },
+                            label = { Text("🎙️ مدبلج عربي") },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Velvet, selectedLabelColor = Accent),
+                        )
+                        listOf(null to "كل الجودات", "720p" to "720p", "1080p" to "1080p", "2160p" to "4K").forEach { (v, l) ->
+                            FilterChip(
+                                selected = qual == v, onClick = { qual = v }, label = { Text(l) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Velvet, selectedLabelColor = Accent),
+                            )
+                        }
+                    }
+                    Text(
+                        when (tab.engine) {
+                            "…" -> if (tab.dub || tab.queries != null) "بيدوّر على المدبلج في كل المواقع… (ممكن ياخد نص دقيقة)" else "بيدوّر في كل المواقع… (ممكن ياخد نص دقيقة)"
+                            else -> "لقيت ${tab.found.size} نتيجة — الأكثر مصادر الأول" + (if (saver) "، وx264 قبل x265" else "") +
+                                (if (tab.dub || tab.queries != null) "، والمدبلج الأول" else "")
+                        },
+                        color = Muted, fontSize = 12.sp,
+                    )
                 }
-                if (saver) Text("في «توفير الباقة»: نسخ 720p x264 الأول، وx265 و4K في الآخر.", color = Muted, fontSize = 12.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    sites.filter { it.search != null }.forEach { s ->
-                        val st = tab.siteStatus[s.id] ?: "…"
-                        Row(
-                            Modifier.clip(RoundedCornerShape(14.dp)).background(Card).border(1.dp, Line, RoundedCornerShape(14.dp))
-                                .clickable { Browser.open(s.searchUrl(tab.query!!)!!, s) }.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(s.name, fontSize = 12.sp)
-                            Spacer(Modifier.width(6.dp))
-                            Text(st, fontSize = 12.sp, color = when (st) { "✗" -> Danger; "…" -> Muted; else -> Accent })
+            }
+            if (tab.engine == "ok" && shown.isEmpty()) item {
+                Text("ملقيتش نتايج" + (if (qual != null) " بالجودة دي" else "") + ". جرّب كلمات أقل، أو اسم الفيلم بالإنجليزي.",
+                    color = Muted, modifier = Modifier.padding(vertical = 16.dp))
+            }
+            items(shown, key = { "e" + it.magnet + it.grab + it.title }) { h -> EngineCard(h, saver) }
+            if (tab.engine == "ok" && !tab.sitesSearched) item {
+                OutlinedButton(onClick = { Browser.runSiteSearch(tab) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Icon(Icons.Rounded.TravelExplore, null, tint = Accent); Spacer(Modifier.width(8.dp)); Text("دوّر في مواقعي كمان", color = Ivory)
+                }
+            }
+        }
+
+        if (tab.sitesSearched) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (tab.engine == "off") Text(
+                        if (Settings.serverOn(context)) "البحث في كل المواقع مش متركّب على السيرفر — بدوّر في مواقعك" else "بدوّر في مواقعك (البحث في كل المواقع محتاج السيرفر)",
+                        color = Muted, fontSize = 12.sp,
+                    )
+                    SectionTitle("من مواقعي")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        sites.filter { it.search != null }.forEach { s ->
+                            val st = tab.siteStatus[s.id] ?: "…"
+                            Row(
+                                Modifier.clip(RoundedCornerShape(14.dp)).background(Card).border(1.dp, Line, RoundedCornerShape(14.dp))
+                                    .clickable { Browser.open(s.searchUrl(tab.query!!)!!, s) }.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(s.name, fontSize = 12.sp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(st, fontSize = 12.sp, color = when (st) { "✗" -> Danger; "…" -> Muted; else -> Accent })
+                            }
                         }
                     }
                 }
-                Text("دوس على أي موقع عشان تفتح صفحة البحث بتاعته.", color = Muted, fontSize = 11.sp)
+            }
+            if (!tab.searching && tab.hits.isEmpty()) item {
+                Text(
+                    if (sites.none { it.search != null }) "مفيش مواقع فيها بحث لسه. افتح موقع ودوّر فيه، وبعدين من ⋮ اختار «ضيفه لمواقع البحث»."
+                    else "ملقيتش نتايج واضحة في مواقعك. افتح صفحة البحث في أي موقع من فوق.",
+                    color = Muted, modifier = Modifier.padding(vertical = 12.dp),
+                )
+            }
+            items(tab.hits, key = { "s" + it.url }) { h ->
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card)
+                        .border(1.dp, if (saver && h.codec == "x264") Accent else Line, RoundedCornerShape(14.dp))
+                        .combinedClickable(
+                            onClick = { if (h.isMagnet) Browser.onMagnet(h.url) else Browser.open(h.url, sites.firstOrNull { it.id == h.siteId }, h.siteName) },
+                            onLongClick = { Browser.linkMenu = h.url },
+                        )
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(h.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        h.quality?.let { Tag(it, Ivory) }
+                        h.codec?.let { Tag(it, if (it == "x264") Accent else Muted) }
+                        h.size?.let { Tag(it, Ivory) }
+                        if (h.isMagnet) Icon(Icons.Rounded.Link, "ماجنت", tint = Accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.weight(1f))
+                        Text(h.siteName, color = Muted, fontSize = 12.sp)
+                    }
+                }
             }
         }
-        if (!tab.searching && tab.hits.isEmpty()) item {
-            Text(
-                if (sites.none { it.search != null }) "مفيش مواقع فيها بحث لسه. افتح موقع ودوّر فيه، وبعدين من ⋮ اختار «ضيفه لمواقع البحث»."
-                else "ملقيتش نتايج واضحة. جرّب كلمات أقل، أو افتح صفحة البحث في أي موقع من فوق.",
-                color = Muted, modifier = Modifier.padding(vertical = 24.dp),
-            )
+    }
+}
+
+/** One result from «بحث في كل حاجة»: seeders, size, quality, dubbed — and ▶ / ⬇ right here. */
+@Composable
+private fun EngineCard(h: ServerApi.SearchHit, saver: Boolean) {
+    val good = Color(0xFF7BC67E)
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card)
+            .border(1.dp, if (h.dub) Accent else if (saver && h.codec == "x264") Accent.copy(alpha = 0.6f) else Line, RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(h.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (h.dub) Tag("🎙️ مدبلج", Accent)
+            h.quality?.let { Tag(it, Ivory) }
+            h.codec?.let { Tag(it, if (it == "x264") Accent else Muted) }
+            if (h.size > 0) Tag(formatSize(h.size), Ivory)
         }
-        items(tab.hits, key = { it.url }) { h ->
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card)
-                    .border(1.dp, if (saver && h.codec == "x264") Accent else Line, RoundedCornerShape(14.dp))
-                    .combinedClickable(
-                        onClick = { if (h.isMagnet) Browser.onMagnet(h.url) else Browser.open(h.url, sites.firstOrNull { it.id == h.siteId }, h.siteName) },
-                        onLongClick = { Browser.linkMenu = h.url },
-                    )
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(h.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    h.quality?.let { Tag(it, Ivory) }
-                    h.codec?.let { Tag(it, if (it == "x264") Accent else Muted) }
-                    h.size?.let { Tag(it, Ivory) }
-                    if (h.isMagnet) Icon(Icons.Rounded.Link, "ماجنت", tint = Accent, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.weight(1f))
-                    Text(h.siteName, color = Muted, fontSize = 12.sp)
-                }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("● ${h.seeders}", color = if (h.seeders > 0) good else Danger, fontSize = 13.sp)
+            Text(" مصدر", color = Muted, fontSize = 12.sp)
+            Spacer(Modifier.width(10.dp))
+            Text(h.site + (if (h.date.isNotBlank()) " • ${h.date}" else ""), color = Muted, fontSize = 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            IconButton(onClick = { Browser.use(h, play = false) }) { Icon(Icons.Rounded.Download, "حمّل", tint = Ivory) }
+            FilledIconButton(onClick = { Browser.use(h, play = true) },
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent, contentColor = Bg)) {
+                Icon(Icons.Rounded.PlayArrow, "شغّل")
             }
         }
     }

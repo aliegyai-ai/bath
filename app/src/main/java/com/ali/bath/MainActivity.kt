@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -512,6 +513,7 @@ fun App(
                             onAddSite = { addSite = true },
                             onLibrary = { screen = Screen.Main(Tab.Library) },
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
+                            onDubPreset = { label, qs -> Browser.searchPreset(label, qs); showBrowser() },
                         )
                         Tab.Library -> LibraryScreen(
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
@@ -521,6 +523,8 @@ fun App(
                             onClose = { screen = Screen.Main(Tab.Home) },
                             onMagnet = { m -> askTorrent = Input.Magnet(m) },
                             onTorrentBytes = { b, n -> askTorrent = Input.TorrentBytes(b, n) },
+                            onPlayInput = { i -> open(i) },
+                            onDownloadInput = { i -> newDownload(i) },
                         )
                         Tab.Downloads -> DownloadsScreen(
                             onNew = { showNewDl = true },
@@ -761,6 +765,13 @@ private fun greeting(): String {
     return if (h in 5..11) "صباح الخير" else "مساء الخير"
 }
 
+/** Ready-made «مدبلج عربي» searches on the home screen. */
+val DUB_PRESETS = listOf(
+    "كرتون مدبلج" to listOf("كرتون مدبلج", "انمي مدبلج", "Disney Arabic Dubbed", "Pixar Arabic Dubbed", "Animation Arabic Dubbed"),
+    "أفلام مدبلجة" to listOf("فيلم مدبلج", "مدبلج للعربية", "Arabic Dubbed 1080p", "Arabic Dubbed 720p"),
+    "مسلسلات مدبلجة" to listOf("مسلسل مدبلج", "مسلسل تركي مدبلج", "Arabic Dubbed S01"),
+)
+
 @Composable
 fun HomeScreen(
     onSubmit: (Input) -> Unit,
@@ -769,6 +780,7 @@ fun HomeScreen(
     onAddSite: () -> Unit,
     onLibrary: () -> Unit,
     onPlay: (LibraryItem) -> Unit,
+    onDubPreset: (String, List<String>) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     var text by rememberSaveable { mutableStateOf("") }
@@ -841,6 +853,18 @@ fun HomeScreen(
 
             SectionTitle("مواقعي")
             SitesRow(onOpen = onOpenSite, onAdd = onAddSite)
+
+            if (Settings.serverOn(context)) {
+                SectionTitle("🎙️ مدبلج عربي")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DUB_PRESETS.forEach { (label, qs) ->
+                        Box(
+                            Modifier.clip(RoundedCornerShape(20.dp)).background(Card).border(1.dp, Accent, RoundedCornerShape(20.dp))
+                                .clickable { onDubPreset(label, qs) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) { Text(label, color = Ivory) }
+                    }
+                }
+            }
 
             if (bg.isNotEmpty()) {
                 Row(
@@ -1114,6 +1138,9 @@ fun SettingsScreen() {
                     ) { Settings.setDefaultSpeed(context, it.toFloat()); changed() }
                     SwitchRow("الوضع السلس دايماً", "يحمّل جزء أكبر قبل ما يشغّل عشان التقطيع يقل", Settings.smoothDefault(context)) {
                         Settings.setSmoothDefault(context, it); changed()
+                    }
+                    SwitchRow("الصوت العربي لوحده", "لو الفيلم فيه صوت عربي (مدبلج)، يشتغل بيه على طول", Settings.arabicAudio(context)) {
+                        Settings.setArabicAudio(context, it); changed()
                     }
                     SwitchRow("كمّل من آخر دقيقة وقفت عندها", null, Settings.resume(context)) {
                         Settings.setResume(context, it); changed()

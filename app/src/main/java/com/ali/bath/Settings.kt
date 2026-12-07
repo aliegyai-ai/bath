@@ -41,6 +41,10 @@ object Settings {
     fun setSmoothDefault(c: Context, v: Boolean) = prefs(c).edit().putBoolean("smooth", v).apply()
     fun defaultSpeed(c: Context): Float = prefs(c).getFloat("speed", 1f)
     fun setDefaultSpeed(c: Context, v: Float) = prefs(c).edit().putFloat("speed", v).apply()
+    /** Pick the Arabic audio track by itself when a video has one (dubbed copies). */
+    fun arabicAudio(c: Context): Boolean = prefs(c).getBoolean("arabic_audio", true)
+    fun setArabicAudio(c: Context, v: Boolean) = prefs(c).edit().putBoolean("arabic_audio", v).apply()
+
     fun resume(c: Context): Boolean = prefs(c).getBoolean("resume", true)
     fun setResume(c: Context, v: Boolean) = prefs(c).edit().putBoolean("resume", v).apply()
 

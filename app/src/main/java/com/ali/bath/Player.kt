@@ -192,6 +192,11 @@ fun PlayerScreen(
     var txDuration by remember { mutableLongStateOf(0L) }
     /** The server can't shrink HEVC (x265) fast enough → suggest an x264 copy. */
     var heavyCodec by remember { mutableStateOf(false) }
+    /** Audio tracks the server found in the file (saver mode), and the one being sent. */
+    var txAudios by remember { mutableStateOf(emptyList<ServerApi.TxAudio>()) }
+    var txAudio by remember { mutableIntStateOf(0) }
+    /** «فيه صوت عربي» (any mode). */
+    var hasArabicAudio by remember { mutableStateOf(false) }
     /** Small x265 files are sent as they are (the phone decodes them in hardware). */
     var passthroughChecked by remember { mutableStateOf(false) }
     /** «جودة تتظبط لوحدها»: dropped to 360p because of stalls; goes back up after a calm stretch. */
@@ -287,7 +292,7 @@ fun PlayerScreen(
     }
 
     // (Re)load whenever the subtitle list, the chosen one or the timing changes; keeps the position.
-    LaunchedEffect(player, allSubs, preferredSub, subOffset, subsOff, tx, txBase) {
+    LaunchedEffect(player, allSubs, preferredSub, subOffset, subsOff, tx, txBase, txAudio) {
         val wantLang = Settings.subLang(context).takeIf { it != "off" } ?: "ar"
         val chosen = preferredSub?.takeIf { it in allSubs }
             ?: allSubs.firstOrNull { langOf(it) == wantLang } ?: allSubs.firstOrNull()
@@ -307,12 +312,13 @@ fun PlayerScreen(
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subsOff)
             .setPreferredTextLanguage(chosen?.let { langOf(it) } ?: wantLang)
+            .apply { if (Settings.arabicAudio(context)) setPreferredAudioLanguages("ar", "ara") }
             .build()
         val wasPlaying = player.playWhenReady || player.mediaItemCount == 0
         if (tx) {
             val sv = server!!
             val item = MediaItem.Builder()
-                .setUri(ServerApi.txUrl(sv.hash, sv.file, profile, txBase / 1000.0))
+                .setUri(ServerApi.txUrl(sv.hash, sv.file, profile, txBase / 1000.0, txAudio))
                 .setMimeType(MimeTypes.VIDEO_MP2T)
                 .setSubtitleConfigurations(configs).build()
             player.setMediaItem(item, 0)
@@ -339,6 +345,16 @@ fun PlayerScreen(
         val info = ServerApi.info(sv.hash, sv.file)
         if (txDuration == 0L) txDuration = info.first
         heavyCodec = info.second == "hevc"
+        txAudios = info.audio
+        if (info.audio.any { it.isArabic }) {
+            hasArabicAudio = true
+            val ar = info.audio.first { it.isArabic }
+            if (Settings.arabicAudio(context) && txAudio != ar.index) {
+                txBase = absPos(player)
+                txAudio = ar.index
+                message = "🎙️ فيه صوت عربي — شغّلته"
+            }
+        }
         val durSec = info.first / 1000.0
         if (heavyCodec && !passthroughChecked && durSec > 60 && sv.file.size > 0) {
             passthroughChecked = true
@@ -423,6 +439,16 @@ fun PlayerScreen(
                 }
                 textTracks = list(C.TRACK_TYPE_TEXT, "ترجمة")
                 audioTracks = list(C.TRACK_TYPE_AUDIO, "صوت")
+                val arabicHere = tracks.groups.any { g ->
+                    g.type == C.TRACK_TYPE_AUDIO && (0 until g.length).any { i ->
+                        val f = g.getTrackFormat(i)
+                        f.language?.lowercase()?.startsWith("ar") == true || f.label?.contains("arab", true) == true || f.label?.contains("عرب") == true
+                    }
+                }
+                if (arabicHere && !hasArabicAudio) {
+                    hasArabicAudio = true
+                    if (Settings.arabicAudio(context)) message = "🎙️ فيه صوت عربي — شغّلته"
+                }
                 val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
                 if (audioGroups.isNotEmpty() && audioGroups.none { g -> (0 until g.length).any { g.isTrackSupported(it) } }) {
                     message = "صوت الفيديو ده بصيغة مش مدعومة على جهازك"
@@ -675,6 +701,11 @@ fun PlayerScreen(
                 }
                 if (buffering) Text(if (smooth) "وضع سلس: بيحمّل جزء كبير قدام…" else "بيجهّز الجزء الجاي…", color = Accent, fontSize = 13.sp)
             }
+            if (hasArabicAudio) Text(
+                "🎙️ فيه صوت عربي" + if (Settings.arabicAudio(context)) " — شغال" else " — اختاره من زرار الترجمة ← الصوت",
+                color = Accent, fontSize = 14.sp,
+                modifier = Modifier.border(1.dp, Accent, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+            )
             if (tx && heavyCodec) {
                 Column(
                     Modifier.fillMaxWidth().background(Card, RoundedCornerShape(12.dp)).border(1.dp, Accent, RoundedCornerShape(12.dp)).padding(14.dp),
@@ -806,7 +837,22 @@ fun PlayerScreen(
                             Text(String.format(Locale.US, "%+.1f ث", subOffset / 1000.0), fontSize = 16.sp)
                             PillButton(Icons.Rounded.Add, "أتأخر ½ ثانية") { subOffset += 500 }
                         }
-                        if (audioTracks.size > 1) {
+                        if (tx && txAudios.size > 1) {
+                            Spacer(Modifier.height(16.dp))
+                            SectionTitle("الصوت")
+                            txAudios.forEach { a ->
+                                val name = when {
+                                    a.isArabic -> "عربي 🎙️"
+                                    a.lang.isNotBlank() -> Locale.forLanguageTag(a.lang).getDisplayLanguage(Locale("ar")).ifBlank { a.lang }
+                                    else -> "صوت ${a.index + 1}"
+                                } + (if (a.title.isNotBlank()) " — ${a.title}" else "")
+                                SheetRow(name, selected = txAudio == a.index) {
+                                    txBase = absPos(player)
+                                    txAudio = a.index
+                                    sheet = Sheet.None
+                                }
+                            }
+                        } else if (audioTracks.size > 1) {
                             Spacer(Modifier.height(16.dp))
                             SectionTitle("الصوت")
                             audioTracks.forEach { t ->
