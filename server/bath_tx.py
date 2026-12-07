@@ -98,7 +98,7 @@ def prowlarr_key():
 
 
 def prowlarr_search(query, key, limit=100):
-    url = f"{PROWLARR}/api/v1/search?" + urllib.parse.urlencode({"query": query, "type": "search", "limit": limit})
+    url = f"{PROWLARR}/api/v1/search?" + urllib.parse.urlencode({"query": query, "type": "search", "limit": limit}, quote_via=urllib.parse.quote)
     req = __import__("urllib.request").request.Request(url, headers={"X-Api-Key": key})
     with __import__("urllib.request").request.urlopen(req, timeout=100) as r:
         return json.loads(r.read() or b"[]")
@@ -134,7 +134,7 @@ def search(queries, dub=False):
     for t in threads:
         t.start()
     for t in threads:
-        t.join(60)
+        t.join(110)
     seen, out = set(), []
     for x in results:
         if (x.get("protocol") or "torrent") != "torrent":
