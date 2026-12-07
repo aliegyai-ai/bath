@@ -44,6 +44,10 @@ data class TgHit(
     val size: Long, val dur: Int, val h: Int, val views: Int, val dub: Boolean, val thumb: Boolean,
 )
 
+/** A link a channel posted (often to the file in another channel). */
+data class TgLink(val link: String, val msg: Int, val text: String)
+data class TgRecent(val hits: List<TgHit>, val links: List<TgLink>, val scanned: Int)
+
 data class TgChannel(val c: String, val title: String, val user: String, val members: Int, val joined: Boolean, val dub: Boolean)
 
 /** Telegram through the server (bath-tx → bath-tg). */
@@ -93,7 +97,20 @@ object TgApi {
         } catch (e: IOException) { null }
     }
 
-    suspend fun recent(c: String): List<TgHit> = withContext(Dispatchers.IO) { hits(get("/recent?c=$c&limit=40", 40_000).optJSONArray("hits")) }
+    suspend fun recent(ch: TgChannel): TgRecent = withContext(Dispatchers.IO) {
+        val o = get("/recent?c=${ch.c}&u=${enc(ch.user)}&limit=40", 60_000)
+        val la = o.optJSONArray("links")
+        TgRecent(hits(o.optJSONArray("hits")),
+            (0 until (la?.length() ?: 0)).map { i -> la!!.getJSONObject(i).let { TgLink(it.optString("link"), it.optInt("msg"), it.optString("text")) } },
+            o.optInt("scanned"))
+    }
+
+    /** A t.me link → the video in it (Left) or the channel (Right). */
+    suspend fun fromLink(link: String): Any? = withContext(Dispatchers.IO) {
+        val o = get("/link?link=${enc(link)}", 30_000)
+        o.optJSONObject("hit")?.let { hits(JSONArray().put(it)).first() }
+            ?: o.optJSONObject("channel")?.let { channels(JSONArray().put(it)).first() }
+    }
     suspend fun chats(): List<TgChannel> = withContext(Dispatchers.IO) { channels(get("/chats", 30_000).optJSONArray("chats")) }
     suspend fun join(link: String): String = withContext(Dispatchers.IO) { get("/join?link=${enc(link)}", 30_000).optString("title") }
     suspend fun leave(c: String) = withContext(Dispatchers.IO) { get("/leave?c=$c") }
@@ -174,6 +191,8 @@ fun TgDialog() {
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     val videos = remember { mutableStateListOf<TgHit>() }
+    val links = remember { mutableStateListOf<TgLink>() }
+    var scanned by remember { mutableIntStateOf(0) }
     var loadingVideos by remember { mutableStateOf(false) }
     val ch = Browser.tgChannel
 
@@ -183,10 +202,10 @@ fun TgDialog() {
     }
     LaunchedEffect(Unit) { reload() }
     LaunchedEffect(ch?.c) {
-        videos.clear()
+        videos.clear(); links.clear(); scanned = 0
         if (ch == null) return@LaunchedEffect
         loadingVideos = true
-        runCatching { TgApi.recent(ch.c) }.onSuccess { videos.addAll(it) }.onFailure { note = it.message }
+        runCatching { TgApi.recent(ch) }.onSuccess { videos.addAll(it.hits); links.addAll(it.links); scanned = it.scanned }.onFailure { note = it.message }
         loadingVideos = false
     }
     fun close() { Browser.tgOpen = false; Browser.tgChannel = null }
@@ -221,8 +240,34 @@ fun TgDialog() {
                         colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Bg),
                     ) { Text("انضم للقناة (عشان تطلع في البحث)") }
                     if (loadingVideos) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent)
-                    if (!loadingVideos && videos.isEmpty()) Text("مفيش فيديوهات في القناة دي", color = Muted)
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) { items(videos, key = { it.m }) { TgCard(it, showChat = false) } }
+                    if (!loadingVideos && videos.isEmpty()) Text(
+                        if (links.isNotEmpty()) "القناة دي مش بتنزّل الفيديو نفسه — بتحط روابط (بصّيت على آخر $scanned رسالة). دوس على أي رابط:"
+                        else "بصّيت على آخر $scanned رسالة ومفيش فيها فيديوهات", color = Muted, fontSize = 13.sp)
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(videos, key = { it.m }) { TgCard(it, showChat = false) }
+                        if (videos.isEmpty()) items(links, key = { it.link }) { l ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Card).clickable {
+                                    scope.launch {
+                                        note = "بيفتح الرابط…"
+                                        when (val r = runCatching { TgApi.fromLink(l.link) }.getOrElse { note = it.message; null }) {
+                                            is TgHit -> { note = null; Browser.playTelegram(r) }
+                                            is TgChannel -> { note = null; Browser.tgChannel = r }
+                                            else -> if (note == "بيفتح الرابط…") note = "الرابط ده مفيهوش فيديو"
+                                        }
+                                    }
+                                }.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    if (l.text.isNotBlank()) Text(l.text, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                                    Text(l.link, color = Muted, fontSize = 12.sp, maxLines = 1)
+                                }
+                                Icon(if (l.msg > 0) Icons.Rounded.PlayArrow else Icons.Rounded.ArrowBack, null, tint = Accent)
+                            }
+                        }
+                    }
                 }
                 else -> {
                     Text("الحساب: $me", color = Muted, fontSize = 12.sp)

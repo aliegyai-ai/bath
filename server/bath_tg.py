@@ -183,12 +183,70 @@ async def search(req):
     return j(await do_search(qs, req.query.get("dub") == "1"))
 
 
+LINK = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/(?:c/)?([\w+-]+)(?:/(\d+))?", re.I)
+
+
+async def entity_of(req):
+    u = (req.query.get("u") or "").strip()
+    try:
+        return await client.get_entity(int(req.query["c"]))
+    except (ValueError, KeyError):
+        if not u:
+            raise
+        return await client.get_entity(u)
+
+
 async def recent(req):
-    entity = await client.get_entity(int(req.query["c"]))
-    limit = min(int(req.query.get("limit", "30")), 100)
-    msgs = await videos_in(entity, None, limit)
-    msgs.sort(key=lambda m: -m.id)
-    return j({"title": chat_title(entity), "hits": [hit(m, entity) for m in msgs[:limit]]})
+    """Latest videos of a channel. Many channels post links (to files in other channels), not the files
+    themselves — those links come back too, so the app can follow them."""
+    entity = await entity_of(req)
+    limit = min(int(req.query.get("limit", "40")), 100)
+    hits, links, seen_links, scanned, media = [], [], set(), 0, 0
+    async for msg in client.iter_messages(entity, limit=400):
+        scanned += 1
+        if msg.media:
+            media += 1
+        if msg.document and is_video(msg) and (msg.file.size or 0) >= 1024 * 1024:
+            remember(msg)
+            hits.append(hit(msg, entity))
+            if len(hits) >= limit:
+                break
+        text = msg.message or ""
+        urls = [text]
+        for e in msg.entities or []:
+            if getattr(e, "url", None):
+                urls.append(e.url)
+        for b in (getattr(msg.reply_markup, "rows", None) or []):
+            for btn in b.buttons:
+                if getattr(btn, "url", None):
+                    urls.append(btn.url)
+        for t in urls:
+            for m in LINK.finditer(t):
+                key = m.group(0).lower()
+                if key in seen_links or m.group(1).lower() in ("joinchat", "share", "addstickers", "proxy"):
+                    continue
+                seen_links.add(key)
+                if len(links) < 40:
+                    links.append({"link": m.group(0), "user": m.group(1), "msg": int(m.group(2) or 0),
+                                  "text": next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:120]})
+    return j({"title": chat_title(entity), "hits": hits, "links": links, "scanned": scanned, "media": media})
+
+
+async def from_link(req):
+    """t.me/<channel>/<msg> → that video (to play it), or the channel itself."""
+    m = LINK.search(req.query.get("link", ""))
+    if not m:
+        return j({"error": "مش رابط تليجرام"}, 400)
+    name, mid = m.group(1), int(m.group(2) or 0)
+    ent = await client.get_entity(int("-100" + name) if name.isdigit() else name)
+    if mid:
+        msg = await client.get_messages(ent, ids=mid)
+        if msg and msg.document and is_video(msg):
+            remember(msg)
+            return j({"hit": hit(msg, ent)})
+    return j({"channel": {"c": str(utils.get_peer_id(ent)), "title": chat_title(ent), "user": getattr(ent, "username", None) or "",
+                          "members": getattr(ent, "participants_count", 0) or 0, "joined": not getattr(ent, "left", True),
+                          "dub": bool(DUB.search(chat_title(ent)))}})
 
 
 async def chats(req):
@@ -303,7 +361,7 @@ async def main():
     print("telegram:", "logged in" if await client.is_user_authorized() else "NOT logged in (run tg_login.py)", flush=True)
     app = web.Application(middlewares=[guard])
     app.add_routes([
-        web.get("/status", status), web.get("/search", search), web.get("/recent", recent),
+        web.get("/status", status), web.get("/search", search), web.get("/recent", recent), web.get("/link", from_link),
         web.get("/chats", chats), web.get("/join", join), web.get("/leave", leave),
         web.get("/file", file), web.get("/thumb", thumb),
     ])
