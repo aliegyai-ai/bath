@@ -70,6 +70,7 @@ fun DownloadsScreen(
     onNew: () -> Unit,
     onPlayVideo: (DlTask, DlFile) -> Unit,
     onImages: (List<Uri>, Int) -> Unit,
+    onPlayPrep: (String, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val tasks by Downloads.tasks.collectAsState()
@@ -94,6 +95,7 @@ fun DownloadsScreen(
                 }
             }
         }
+        item { PrepSection(onPlayPrep) }
         item {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterPill("الكل", null, filter == null) { filter = null }

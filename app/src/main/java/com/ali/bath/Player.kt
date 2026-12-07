@@ -195,7 +195,7 @@ fun PlayerScreen(
     // Videos from sites: the site's headers for direct playing (never the server's login).
     DisposableEffect(web) { PlayerHeaders.current = web?.headers ?: emptyMap(); onDispose { PlayerHeaders.current = emptyMap() } }
     /** Can the server shrink this one? (a TorrServer file, or a web video while the server is on) */
-    val shrinkable = server != null || (web != null && Settings.serverOn(context))
+    val shrinkable = server != null || (web != null && Settings.serverOn(context) && !PrepApi.isPrepared(web.url))
     val live = stream != null || server != null
     // «توفير الباقة»: the server shrinks the video; the stream starts at [txBase] ms.
     var profile by remember { mutableStateOf(if (shrinkable) Settings.saverProfile(context) else "orig") }
@@ -258,6 +258,7 @@ fun PlayerScreen(
     var locked by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(Sheet.None) }
     var message by remember { mutableStateOf<String?>(null) }
+    val prepScope = rememberCoroutineScope()
     var hint by remember { mutableStateOf<String?>(null) }
     var textTracks by remember { mutableStateOf(emptyList<TrackChoice>()) }
     var audioTracks by remember { mutableStateOf(emptyList<TrackChoice>()) }
@@ -910,6 +911,21 @@ fun PlayerScreen(
                                 profile = p
                                 Settings.setSaverProfile(context, p)
                                 sheet = Sheet.None
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        SectionTitle("📦 جهّزلي")
+                        Text("السيرفر يضغطه على مهله بأحسن ضغط (حوالي نص الحجم)، ويبعتلك إشعار لما يجهز — تلاقيه في «التحميلات»", color = Muted, fontSize = 13.sp)
+                        listOf("480" to "جهّزه 480p — حوالي 200 ميجا/ساعة", "360" to "جهّزه 360p — حوالي 120 ميجا/ساعة", "720" to "جهّزه 720p — حوالي 450 ميجا/ساعة").forEach { (p, label) ->
+                            SheetRow(label, selected = false) {
+                                sheet = Sheet.None
+                                prepScope.launch {
+                                    message = runCatching {
+                                        if (server != null) PrepApi.addTorrent(server.hash, server.file.id, source.title, p, txAudio)
+                                        else PrepApi.addWeb(web!!.url, web.headers, source.title, p, txAudio)
+                                        "📦 اتضاف لـ «جهّزلي» — هيبعتلك إشعار لما يخلص"
+                                    }.getOrElse { "معرفتش أضيفه: ${it.message}" }
+                                }
                             }
                         }
                         Spacer(Modifier.height(14.dp))

@@ -3,3 +3,4 @@ local.properties
 build/
 app/build/
 *.keystore.tmp
+__pycache__/

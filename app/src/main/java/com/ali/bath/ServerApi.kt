@@ -160,7 +160,7 @@ object ServerApi {
     fun txUrl(hash: String, file: ServerFile, profile: String, startSec: Double, audio: Int = 0): String =
         "$txBase/tx?hash=$hash&index=${file.id}&p=$profile&ss=${String.format(java.util.Locale.US, "%.2f", startSec)}&a=$audio"
 
-    private fun headersParam(h: Map<String, String>): String {
+    fun headersParam(h: Map<String, String>): String {
         val o = JSONObject(); h.forEach { (k, v) -> o.put(k, v) }
         return android.util.Base64.encodeToString(o.toString().toByteArray(), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
     }

@@ -101,6 +101,12 @@ object TgApi {
         } catch (e: IOException) { null }
     }
 
+    /** Videos posted in your channels since [since] (unix s), and the server's «now». */
+    suspend fun newVideos(since: Long): Pair<List<TgHit>, Long> = withContext(Dispatchers.IO) {
+        val o = get("/new?since=$since", 20_000)
+        hits(o.optJSONArray("hits")) to o.optLong("now", System.currentTimeMillis() / 1000)
+    }
+
     suspend fun recent(ch: TgChannel): TgRecent = withContext(Dispatchers.IO) {
         val o = get("/recent?c=${ch.c}&u=${enc(ch.user)}&limit=40", 60_000)
         val la = o.optJSONArray("links")
@@ -204,8 +210,11 @@ fun TgDialog() {
     var loadingVideos by remember { mutableStateOf(false) }
     val ch = Browser.tgChannel
 
+    val fresh = remember { mutableStateListOf<TgHit>() }
     fun reload() = scope.launch {
         me = TgApi.status()
+        if (me != null) runCatching { TgApi.newVideos(System.currentTimeMillis() / 1000 - 3 * 86_400).first }
+            .onSuccess { fresh.clear(); fresh.addAll(it) }
         if (me != null) runCatching { TgApi.chats() }.onSuccess { chats.clear(); chats.addAll(it) }
     }
     LaunchedEffect(Unit) { reload() }
@@ -216,7 +225,7 @@ fun TgDialog() {
         runCatching { TgApi.recent(ch) }.onSuccess { videos.addAll(it.hits); links.addAll(it.links); scanned = it.scanned }.onFailure { note = it.message }
         loadingVideos = false
     }
-    fun close() { Browser.tgOpen = false; Browser.tgChannel = null }
+    fun close() { Browser.tgOpen = false; Browser.tgChannel = null; Watch.openTgNew = false }
 
     Dialog(onDismissRequest = { if (ch != null) Browser.tgChannel = null else close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
@@ -309,6 +318,11 @@ fun TgDialog() {
                     ) { Text("🧹 امسح قنوات الأفلام اللي اتفرجت عليها ($autos)", color = Ivory) }
                     if (chats.isEmpty()) Text("لسه مفيش قنوات. ضيف قنوات كرتون وأفلام مدبلجة، أو دوّر في البحث وافتح القناة واعمل «انضم».", color = Muted, fontSize = 13.sp)
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (fresh.isNotEmpty()) {
+                            item { SectionTitle("🆕 جديد في قنواتك (آخر 3 أيام)") }
+                            items(fresh.take(30), key = { "n" + it.c + ":" + it.m }) { TgCard(it) }
+                            item { SectionTitle("قنواتك") }
+                        }
                         items(chats, key = { it.c }) { c ->
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Card).clickable { Browser.tgChannel = c }.padding(start = 12.dp),

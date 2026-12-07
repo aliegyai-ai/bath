@@ -304,6 +304,72 @@ async def from_link(req):
     return j({"channel": c})
 
 
+# ───────────────────────── «جديد في قنواتك» ─────────────────────────
+SEEN = os.path.join(DIR, "seen.json")    # channel → last message id looked at
+NEW = os.path.join(DIR, "new.json")      # new videos found (newest last)
+
+
+def jload(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def jsave(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+async def poll_new():
+    """Looks at every channel you're in (not the one-film ones) for videos posted since last time."""
+    seen, new, auto = jload(SEEN, {}), jload(NEW, []), auto_list()
+    found = 0
+    async for d in client.iter_dialogs(limit=400):
+        if not d.is_channel or str(d.id) in auto:
+            continue
+        cid, top = str(d.id), (d.message.id if d.message else 0)
+        last = seen.get(cid)
+        if last is None or top <= last:
+            seen[cid] = max(top, last or 0)        # just joined → start from now
+            continue
+        try:
+            async for msg in client.iter_messages(d.entity, min_id=last, limit=40):
+                if msg.document and is_video(msg) and (msg.file.size or 0) >= MIN_SIZE:
+                    remember(msg)
+                    h = hit(msg, d.entity)
+                    h["at"] = int(time.time())
+                    new.append(h)
+                    found += 1
+        except RPCError as e:
+            print("poll:", d.name, type(e).__name__, file=sys.stderr)
+        seen[cid] = top
+        await asyncio.sleep(0.5)
+    jsave(SEEN, seen)
+    jsave(NEW, new[-400:])
+    return found
+
+
+async def poller():
+    while True:
+        try:
+            if await client.is_user_authorized():
+                n = await poll_new()
+                if n:
+                    print(f"new videos: {n}", flush=True)
+        except Exception as e:
+            print("poller:", e, file=sys.stderr)
+        await asyncio.sleep(600)
+
+
+async def new_videos(req):
+    since = int(req.query.get("since", "0") or 0)
+    return j({"hits": [h for h in reversed(jload(NEW, [])) if h.get("at", 0) > since][:100], "now": int(time.time())})
+
+
 async def cleanup(req):
     """Leaves every private film channel that was joined just to watch."""
     d = auto_list()
@@ -434,7 +500,7 @@ async def main():
     print("telegram:", "logged in" if await client.is_user_authorized() else "NOT logged in (run tg_login.py)", flush=True)
     app = web.Application(middlewares=[guard])
     app.add_routes([
-        web.get("/status", status), web.get("/search", search), web.get("/recent", recent), web.get("/link", from_link), web.get("/cleanup", cleanup),
+        web.get("/status", status), web.get("/search", search), web.get("/recent", recent), web.get("/link", from_link), web.get("/cleanup", cleanup), web.get("/new", new_videos),
         web.get("/chats", chats), web.get("/join", join), web.get("/leave", leave),
         web.get("/file", file), web.get("/thumb", thumb),
     ])
@@ -442,6 +508,7 @@ async def main():
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", PORT).start()
     print(f"bath-tg on 127.0.0.1:{PORT}", flush=True)
+    asyncio.create_task(poller())
     await asyncio.Event().wait()
 
 

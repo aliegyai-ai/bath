@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
         Sites.init(applicationContext)
         Browser.init(applicationContext)
         if (Downloads.hasActive()) DownloadService.start(applicationContext)
+        runCatching { Watch.schedule(applicationContext) }
         handleIntent(intent)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -131,7 +132,11 @@ class MainActivity : ComponentActivity() {
             openLibrary.value = true
             return
         }
-        if (intent.getBooleanExtra(DownloadService.EXTRA_OPEN_DOWNLOADS, false)) {
+        if (intent.getBooleanExtra(Watch.EXTRA_TG_NEW, false)) {
+            Watch.openTgNew = true
+            return
+        }
+        if (intent.getBooleanExtra(DownloadService.EXTRA_OPEN_DOWNLOADS, false) || intent.getBooleanExtra(Watch.EXTRA_DOWNLOADS, false)) {
             openDownloads.value = true
             return
         }
@@ -189,6 +194,9 @@ fun App(
     val pending by incoming.collectAsState()
     val wantLibrary by openLibrary.collectAsState()
     val wantDownloads by openDownloads.collectAsState()
+    LaunchedEffect(Watch.openTgNew) {
+        if (Watch.openTgNew) { Browser.tgOpen = true; screen = Screen.Main(Tab.Browser) }
+    }
     var showNewDl by remember { mutableStateOf(false) }
     var askTorrent by remember { mutableStateOf<Input?>(null) }
     var askServerClose by remember { mutableStateOf<PlaySource.Server?>(null) }
@@ -536,6 +544,10 @@ fun App(
                             onNew = { showNewDl = true },
                             onPlayVideo = ::playDownloadVideo,
                             onImages = { uris, i -> screen = Screen.Images(uris, i) },
+                            onPlayPrep = { url, title ->
+                                val dir = java.io.File(context.cacheDir, "web/subs").apply { mkdirs() }
+                                screen = Screen.Playing(PlaySource.Web(url, emptyMap(), title, dir), listOf(Version("الأصلية", Input.Magnet(""), null)), 0)
+                            },
                         )
                     }
                 }
@@ -1154,6 +1166,9 @@ fun SettingsScreen() {
                     }
                     SwitchRow("الصوت العربي لوحده", "لو الفيلم فيه صوت عربي (مدبلج)، يشتغل بيه على طول", Settings.arabicAudio(context)) {
                         Settings.setArabicAudio(context, it); changed()
+                    }
+                    SwitchRow("إشعار بالجديد في قنوات تليجرام", "كل ربع ساعة تقريباً: لو نزل فيديو جديد في قنواتك يبعتلك إشعار", Settings.tgNotify(context)) {
+                        Settings.setTgNotify(context, it); changed()
                     }
                     SwitchRow("كمّل من آخر دقيقة وقفت عندها", null, Settings.resume(context)) {
                         Settings.setResume(context, it); changed()

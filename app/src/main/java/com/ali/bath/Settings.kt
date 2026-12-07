@@ -49,6 +49,9 @@ object Settings {
     fun arabicAudio(c: Context): Boolean = prefs(c).getBoolean("arabic_audio", true)
     fun setArabicAudio(c: Context, v: Boolean) = prefs(c).edit().putBoolean("arabic_audio", v).apply()
 
+    fun tgNotify(c: Context): Boolean = prefs(c).getBoolean("tg_notify", true)
+    fun setTgNotify(c: Context, v: Boolean) = prefs(c).edit().putBoolean("tg_notify", v).apply()
+
     fun resume(c: Context): Boolean = prefs(c).getBoolean("resume", true)
     fun setResume(c: Context, v: Boolean) = prefs(c).edit().putBoolean("resume", v).apply()
 

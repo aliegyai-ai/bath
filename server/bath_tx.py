@@ -7,7 +7,7 @@ bath-tx — يصغّر الفيديو من TorrServer وهو شغال، عشان
 
 نفس يوزر وباسورد TorrServer (من accs.db). البورت 8091، ومقفول بالفايرول زي 8090.
 """
-import base64, json, os, shutil, signal, subprocess, sys, threading, time, urllib.parse
+import base64, hashlib, json, os, shutil, signal, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TS_DIR = os.environ.get("TS_DIR", "/opt/torrserver")
@@ -361,6 +361,204 @@ def tg_internal(u):
     return None
 
 
+# ───────────────────────── «جهّزلي»: shrink a film slowly, once, as small as possible ─────────────────────────
+PREP_DIR = os.environ.get("BATH_PREP_DIR", "/opt/bath-tx/prep")
+PREP_MAX_GB = float(os.environ.get("BATH_PREP_MAX_GB", "25"))
+PREP_PROFILES = {
+    # height, crf, vbv maxrate (kbit), opus audio
+    "360": (360, 27, 380, "40k"),
+    "480": (480, 26, 650, "56k"),
+    "720": (720, 26, 1200, "64k"),
+}
+_prep_lock = threading.Lock()
+_prep_wake = threading.Event()
+_prep_proc = {}       # job id -> running ffmpeg
+
+
+def prep_jobs():
+    try:
+        with open(os.path.join(PREP_DIR, "jobs.json")) as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def prep_save(jobs):
+    os.makedirs(PREP_DIR, exist_ok=True)
+    tmp = os.path.join(PREP_DIR, "jobs.json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(jobs, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(PREP_DIR, "jobs.json"))
+
+
+def prep_update(jid, **kw):
+    with _prep_lock:
+        jobs = prep_jobs()
+        for j in jobs:
+            if j["id"] == jid:
+                j.update(kw)
+        prep_save(jobs)
+
+
+def prep_file(jid):
+    return os.path.join(PREP_DIR, f"{jid}.mp4")
+
+
+def prep_source(j):
+    """(ffmpeg input, headers) for a job: a torrent file on TorrServer, a web video, or Telegram."""
+    if j.get("h"):
+        auth = ts_auth_header()
+        return stream_url(j["h"], j.get("i", 0)), (f"Authorization: {auth}\r\n" if auth else "")
+    u = j["u"]
+    tg = tg_internal(u)
+    if tg:
+        return tg, ""
+    return u, web_headers({"hd": j.get("hd", "")})
+
+
+def prep_make_room(need_gb=3):
+    """Oldest finished films go first when the folder is over its limit or the disk is getting full."""
+    with _prep_lock:
+        jobs = prep_jobs()
+        def used():
+            return sum(os.path.getsize(prep_file(j["id"])) for j in jobs if os.path.exists(prep_file(j["id"]))) / 1e9
+        for j in sorted([j for j in jobs if j["state"] == "done"], key=lambda j: j.get("at", 0)):
+            free = shutil.disk_usage(PREP_DIR).free / 1e9
+            if used() < PREP_MAX_GB and free > need_gb + 5:
+                break
+            try:
+                os.remove(prep_file(j["id"]))
+            except OSError:
+                pass
+            jobs.remove(j)
+        prep_save(jobs)
+
+
+def prep_run(j):
+    height, crf, maxrate, abr = PREP_PROFILES.get(j.get("p", "480"), PREP_PROFILES["480"])
+    src, headers = prep_source(j)
+    dur = 0.0
+    try:
+        cmd = [FFPROBE, "-v", "quiet", "-print_format", "json", "-show_format"]
+        if headers:
+            cmd += ["-headers", headers]
+        out = subprocess.run(cmd + [src], capture_output=True, timeout=180).stdout
+        dur = float(json.loads(out or b"{}").get("format", {}).get("duration") or 0)
+    except Exception:
+        pass
+    part = prep_file(j["id"]) + ".part"
+    cmd = ["nice", "-n", "19", FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    if headers:
+        cmd += ["-headers", headers]
+    if ".m3u8" in src.split("?")[0].lower():
+        cmd += ["-allowed_extensions", "ALL", "-protocol_whitelist", "file,http,https,tcp,tls,crypto"]
+    cmd += [
+        "-i", src,
+        "-map", "0:v:0", "-map", f"0:a:{max(0, int(j.get('a', 0)))}?", "-sn", "-dn",
+        "-vf", f"scale=-2:'min({height},ih)':flags=lanczos,format=yuv420p",
+        "-c:v", "libx265", "-preset", "medium", "-crf", str(crf), "-tag:v", "hvc1",
+        "-x265-params", f"vbv-maxrate={maxrate}:vbv-bufsize={maxrate * 2}:log-level=error",
+        "-c:a", "libopus", "-b:a", abr, "-ac", "2",
+        "-movflags", "+faststart", "-f", "mp4", "-progress", "pipe:1", part,
+    ]
+    started = time.time()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    _prep_proc[j["id"]] = proc
+    prep_update(j["id"], state="working", started=int(started), dur=int(dur))
+    last = 0
+    for line in proc.stdout:
+        if line.startswith("out_time_us=") and dur > 0:
+            try:
+                t = int(line.split("=", 1)[1]) / 1e6
+            except ValueError:
+                continue
+            if time.time() - last > 10:
+                last = time.time()
+                pct = min(99, int(t * 100 / dur))
+                el = time.time() - started
+                eta = int(el * (dur - t) / t) if t > 30 else 0
+                prep_update(j["id"], pct=pct, eta=eta)
+    err = proc.stderr.read()[-400:]
+    code = proc.wait()
+    _prep_proc.pop(j["id"], None)
+    if not any(x["id"] == j["id"] for x in prep_jobs()):          # deleted meanwhile
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        return
+    if code == 0 and os.path.exists(part) and os.path.getsize(part) > 100_000:
+        os.replace(part, prep_file(j["id"]))
+        prep_update(j["id"], state="done", pct=100, eta=0, at=int(time.time()),
+                    size=os.path.getsize(prep_file(j["id"])), took=int(time.time() - started))
+    else:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        prep_update(j["id"], state="failed", error=(err.strip() or f"ffmpeg {code}")[-300:])
+
+
+def prep_worker():
+    """One film at a time, at the lowest priority (live watching always comes first)."""
+    with _prep_lock:                                             # restart: unfinished work starts over
+        jobs = prep_jobs()
+        for j in jobs:
+            if j["state"] == "working":
+                j["state"], j["pct"] = "queued", 0
+        prep_save(jobs)
+    while True:
+        nxt = next((j for j in prep_jobs() if j["state"] == "queued"), None)
+        if not nxt:
+            _prep_wake.wait(60)
+            _prep_wake.clear()
+            continue
+        try:
+            prep_make_room()
+            prep_run(nxt)
+        except Exception as e:
+            prep_update(nxt["id"], state="failed", error=str(e)[:300])
+
+
+def prep_add(q):
+    p = q.get("p", "480")
+    j = {"id": hashlib.sha1(f"{q.get('h')}|{q.get('i')}|{q.get('u')}|{p}|{q.get('a')}".encode()).hexdigest()[:12],
+         "title": (q.get("t") or "فيلم")[:150], "p": p if p in PREP_PROFILES else "480",
+         "a": int(q.get("a", "0") or 0), "state": "queued", "pct": 0, "added": int(time.time())}
+    if q.get("h"):
+        j["h"], j["i"] = q["h"], int(q.get("i", "0") or 0)
+    else:
+        u = q.get("u", "")
+        if not (tg_internal(u) or public_url(u)):
+            raise ValueError("bad url")
+        j["u"], j["hd"] = u, q.get("hd", "")
+    with _prep_lock:
+        jobs = prep_jobs()
+        old = next((x for x in jobs if x["id"] == j["id"]), None)
+        if old and old["state"] != "failed":
+            return old
+        if old:
+            jobs.remove(old)
+        jobs.append(j)
+        prep_save(jobs)
+    _prep_wake.set()
+    return j
+
+
+def prep_delete(jid):
+    with _prep_lock:
+        jobs = [j for j in prep_jobs() if j["id"] != jid]
+        prep_save(jobs)
+    proc = _prep_proc.get(jid)
+    if proc and proc.poll() is None:
+        proc.kill()
+    for f in (prep_file(jid), prep_file(jid) + ".part"):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "bath-tx/1"
@@ -441,6 +639,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, res)
         if u.path.startswith("/tg/"):
             return self.tg_proxy(u)
+        if u.path == "/prep/add":
+            try:
+                return self.send_json(200, prep_add(q))
+            except ValueError as e:
+                return self.send_json(400, {"error": str(e)})
+        if u.path == "/prep/list":
+            jobs = sorted(prep_jobs(), key=lambda j: -j.get("added", 0))
+            return self.send_json(200, {"jobs": jobs, "max_gb": PREP_MAX_GB})
+        if u.path == "/prep/del":
+            prep_delete(q.get("id", ""))
+            return self.send_json(200, {"ok": True})
+        if u.path.startswith("/prep/file/"):
+            jid = u.path.rsplit("/", 1)[-1]
+            if not jid.isalnum():
+                return self.send_json(400, {"error": "bad id"})
+            return self.send_file(prep_file(jid), "video/mp4")
         if u.path in ("/txu", "/infou"):
             src = q.get("u", "")
             tg = tg_internal(src)
@@ -481,6 +695,49 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/tx":
             return self.transcode(h, i, q.get("p", "480"), float(q.get("ss", "0") or 0), int(q.get("a", "0") or 0))
         self.send_json(404, {"error": "not found"})
+
+    def send_file(self, path, ctype):
+        """A file with Range support (seeking)."""
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return self.send_json(404, {"error": "not ready"})
+        start, end, partial = 0, size - 1, False
+        m = __import__("re").match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            else:
+                start = max(0, size - int(m.group(2)))
+            partial = True
+            if start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        try:
+            with open(path, "rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(256 * 1024, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     def tg_proxy(self, u):
         """Passes /tg/… through to bath-tg (Telegram), streaming, with Range for seeking."""
@@ -588,6 +845,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    threading.Thread(target=prep_worker, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))   # shutdown() from the serving thread would deadlock
