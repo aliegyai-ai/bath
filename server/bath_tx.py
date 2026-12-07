@@ -97,10 +97,29 @@ def prowlarr_key():
         return None
 
 
-def prowlarr_search(query, key, limit=100):
-    url = f"{PROWLARR}/api/v1/search?" + urllib.parse.urlencode({"query": query, "type": "search", "limit": limit}, quote_via=urllib.parse.quote)
-    req = __import__("urllib.request").request.Request(url, headers={"X-Api-Key": key})
-    with __import__("urllib.request").request.urlopen(req, timeout=100) as r:
+_ix_cache = {"t": 0, "ids": []}
+
+
+def prowlarr_indexers(key):
+    """Enabled site ids (asked again every 10 minutes)."""
+    if time.time() - _ix_cache["t"] < 600 and _ix_cache["ids"]:
+        return _ix_cache["ids"]
+    import urllib.request as ur
+    req = ur.Request(f"{PROWLARR}/api/v1/indexer", headers={"X-Api-Key": key})
+    with ur.urlopen(req, timeout=15) as r:
+        ids = [x["id"] for x in json.loads(r.read() or b"[]") if x.get("enable")]
+    _ix_cache.update(t=time.time(), ids=ids)
+    return ids
+
+
+def prowlarr_search(query, key, limit=100, indexer=None, timeout=25):
+    params = {"query": query, "type": "search", "limit": limit}
+    if indexer is not None:
+        params["indexerIds"] = indexer
+    url = f"{PROWLARR}/api/v1/search?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+    import urllib.request as ur
+    req = ur.Request(url, headers={"X-Api-Key": key})
+    with ur.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read() or b"[]")
 
 
@@ -124,17 +143,25 @@ def search(queries, dub=False):
         queries = [f"{q} {w}".strip() for q in (base or [""]) for w in DUB_WORDS] + base
     results, errors = [], []
 
-    def run(q):
+    # Each site on its own, at most ~25 s: one slow site doesn't hold up the others.
+    def run(q, ix):
         try:
-            results.extend(prowlarr_search(q, key))
+            results.extend(prowlarr_search(q, key, indexer=ix))
         except Exception as e:
             errors.append(str(e))
 
-    threads = [threading.Thread(target=run, args=(q,)) for q in dict.fromkeys(queries) if q]
+    try:
+        ids = prowlarr_indexers(key) or [None]
+    except Exception:
+        ids = [None]
+    threads = [threading.Thread(target=run, args=(q, ix), daemon=True)
+               for q in dict.fromkeys(queries) if q for ix in ids]
     for t in threads:
         t.start()
+    deadline = time.time() + 30
     for t in threads:
-        t.join(110)
+        t.join(max(0.1, deadline - time.time()))
+    results = list(results)
     seen, out = set(), []
     for x in results:
         if (x.get("protocol") or "torrent") != "torrent":
