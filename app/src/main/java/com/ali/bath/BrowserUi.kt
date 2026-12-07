@@ -40,6 +40,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import coil3.compose.AsyncImage
 
 private fun looksLikeUrl(t: String) =
     t.startsWith("http://") || t.startsWith("https://") || Regex("""^[\w-]+(\.[\w-]+)+(/\S*)?$""").matches(t)
@@ -449,7 +450,10 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
     val sites by Sites.list.collectAsState()
     val saver = Settings.serverOn(context) && Settings.saverProfile(context) != "orig"
     var qual by remember(tab.id) { mutableStateOf<String?>(null) }
-    val shown = tab.found.filter { qual == null || it.quality == qual }
+    val pick = tab.chosen
+    val forFilm = tab.found.filter { pick == null || tab.showAll || Tmdb.matches(it.title, pick) }
+    val hidden = tab.found.size - forFilm.size
+    val shown = forFilm.filter { qual == null || it.quality == qual }
     LazyColumn(modifier, state = rememberLazyListState(), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -457,6 +461,36 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
                     style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
                 if (tab.engine == "…" || tab.searching) CircularProgressIndicator(Modifier.size(20.dp), color = Accent, strokeWidth = 2.dp)
                 else IconButton(onClick = { Browser.runSearch(tab) }) { Icon(Icons.Rounded.Refresh, "دوّر تاني", tint = Ivory) }
+            }
+        }
+
+        if (tab.pickState == "…") item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = Accent, strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp)); Text("بيدوّر على الفيلم…", color = Muted)
+            }
+        }
+        if (tab.pickState == "ok" && pick == null) {
+            item { Text("قصدك أنهي؟", fontFamily = Ruqaa, fontSize = 18.sp, color = Ivory) }
+            items(tab.picks, key = { "p" + it.tv + it.id }) { p -> PickRow(p) { Browser.choose(tab, p) } }
+            item {
+                TextButton(onClick = { Browser.skipPick(tab) }) { Text("مش موجود — دوّر بالكلام ده زي ما هو", color = Accent) }
+            }
+        }
+        if (pick != null) item {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Velvet).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AsyncImage(model = pick.poster, contentDescription = null,
+                    modifier = Modifier.size(46.dp, 68.dp).clip(RoundedCornerShape(6.dp)).background(Card))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(pick.title.ifBlank { pick.english }, color = Accent, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${pick.english}${pick.year?.let { " ($it)" } ?: ""} • ${if (pick.tv) "مسلسل" else "فيلم"}", color = Muted, fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(onClick = { tab.chosen = null; tab.found.clear(); tab.engine = "" }) { Text("غيّر", color = Ivory) }
             }
         }
 
@@ -486,11 +520,18 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
                     )
                 }
             }
+            if (pick != null && hidden > 0) item {
+                TextButton(onClick = { tab.showAll = !tab.showAll }) {
+                    Text(if (tab.showAll) "اعرض الفيلم ده بس" else "خبّيت $hidden نتيجة مش للفيلم ده — اعرضهم", color = Accent, fontSize = 13.sp)
+                }
+            }
             if (tab.engine == "ok" && shown.isEmpty()) item {
                 Text("ملقيتش نتايج" + (if (qual != null) " بالجودة دي" else "") + ". جرّب كلمات أقل، أو اسم الفيلم بالإنجليزي.",
                     color = Muted, modifier = Modifier.padding(vertical = 16.dp))
             }
-            items(shown, key = { "e" + it.magnet + it.grab + it.title }) { h -> EngineCard(h, saver) }
+            items(shown, key = { "e" + it.magnet + it.grab + it.title }) { h ->
+                EngineCard(h, saver, if (tab.arabic.containsKey(h.magnet)) tab.arabic[h.magnet] ?: NULL_CHECKING else null)
+            }
             if (tab.engine == "ok" && !tab.sitesSearched) item {
                 OutlinedButton(onClick = { Browser.runSiteSearch(tab) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                     Icon(Icons.Rounded.TravelExplore, null, tint = Accent); Spacer(Modifier.width(8.dp)); Text("دوّر في مواقعي كمان", color = Ivory)
@@ -558,18 +599,22 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
 
 /** One result from «بحث في كل حاجة»: seeders, size, quality, dubbed — and ▶ / ⬇ right here. */
 @Composable
-private fun EngineCard(h: ServerApi.SearchHit, saver: Boolean) {
+private fun EngineCard(h: ServerApi.SearchHit, saver: Boolean, arabic: Any?) {
     val good = Color(0xFF7BC67E)
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card)
-            .border(1.dp, if (h.dub) Accent else if (saver && h.codec == "x264") Accent.copy(alpha = 0.6f) else Line, RoundedCornerShape(14.dp))
+            .border(1.dp, if (h.dub || arabic == true) Accent else if (saver && h.codec == "x264") Accent.copy(alpha = 0.6f) else Line, RoundedCornerShape(14.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(h.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
             style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (h.dub) Tag("🎙️ مدبلج", Accent)
+            when (arabic) {
+                true -> Tag("🎙️ فيه صوت عربي ✓", Accent)
+                NULL_CHECKING -> Tag("🔎 بيكشف الصوت…", Muted)
+            }
+            if (h.dub && arabic != true) Tag("🎙️ مدبلج", Accent)
             h.quality?.let { Tag(it, Ivory) }
             h.codec?.let { Tag(it, if (it == "x264") Accent else Muted) }
             if (h.size > 0) Tag(formatSize(h.size), Ivory)
@@ -593,4 +638,27 @@ private fun EngineCard(h: ServerApi.SearchHit, saver: Boolean) {
 private fun Tag(text: String, color: Color) {
     Text(text, color = color, fontSize = 11.sp,
         modifier = Modifier.border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
+}
+
+
+/** Marker: the server is still checking this result's audio. */
+private object NULL_CHECKING
+
+@Composable
+private fun PickRow(p: TmdbPick, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card).border(1.dp, Line, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AsyncImage(model = p.poster, contentDescription = null,
+            modifier = Modifier.size(54.dp, 80.dp).clip(RoundedCornerShape(8.dp)).background(Velvet))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(p.title.ifBlank { p.original }, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("${p.original}${p.year?.let { " • $it" } ?: ""} • ${if (p.tv) "مسلسل" else "فيلم"}", color = Muted, fontSize = 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (p.overview.isNotBlank()) Text(p.overview, color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }

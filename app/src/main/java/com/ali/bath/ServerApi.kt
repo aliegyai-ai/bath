@@ -222,6 +222,56 @@ object ServerApi {
         }.getOrNull()
     }
 
+    /** Same, but each site's results arrive as they come ([onBatch] on the caller's thread). Null = not set up. */
+    suspend fun searchStream(queries: List<String>, dub: Boolean, onBatch: suspend (List<SearchHit>) -> Unit): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val q = java.net.URLEncoder.encode(queries.joinToString("|"), "UTF-8")
+                val c = URL("$txBase/search?q=$q&dub=${if (dub) 1 else 0}&stream=1").openConnection() as HttpURLConnection
+                c.connectTimeout = 6_000; c.readTimeout = 60_000
+                c.setRequestProperty("Authorization", authHeader)
+                try {
+                    if (c.responseCode != 200) return@runCatching false
+                    if (c.contentType?.contains("ndjson") != true) {
+                        // Older server: one answer with everything.
+                        val a = JSONObject(c.inputStream.use { String(it.readBytes()) }).getJSONArray("results")
+                        onBatch(parseHits(a)); return@runCatching true
+                    }
+                    c.inputStream.bufferedReader().useLines { lines ->
+                        for (line in lines) {
+                            if (line.isBlank()) continue
+                            val o = JSONObject(line)
+                            o.optJSONArray("results")?.let { a -> kotlinx.coroutines.runBlocking { onBatch(parseHits(a)) } }
+                            if (o.has("done")) break
+                        }
+                    }
+                    true
+                } finally { c.disconnect() }
+            }.getOrDefault(false)
+        }
+
+    private fun parseHits(a: org.json.JSONArray) = (0 until a.length()).map { k ->
+        val x = a.getJSONObject(k)
+        SearchHit(
+            x.optString("title"), x.optLong("size"), x.optInt("seeders"), x.optInt("leechers"),
+            x.optString("site"), x.optString("date"), x.optString("magnet"), x.optBoolean("dub"),
+            x.optString("grab").ifBlank { null },
+        )
+    }
+
+    /** Server checks the audio tracks inside a result: true = has Arabic, false = no, null = couldn't tell. */
+    suspend fun probeArabic(magnet: String): Boolean? = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = URL("$txBase/probe?magnet=${java.net.URLEncoder.encode(magnet, "UTF-8")}").openConnection() as HttpURLConnection
+            c.connectTimeout = 6_000; c.readTimeout = 90_000
+            c.setRequestProperty("Authorization", authHeader)
+            try {
+                val o = JSONObject(c.inputStream.use { String(it.readBytes()) })
+                if (o.isNull("arabic")) null else o.getBoolean("arabic")
+            } finally { c.disconnect() }
+        }.getOrNull()
+    }
+
     /** A result that came without a magnet: the server fetches it. → magnet string or .torrent bytes. */
     suspend fun grab(id: String): Any? = withContext(Dispatchers.IO) {
         runCatching {

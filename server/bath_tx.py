@@ -84,7 +84,7 @@ SEARCH_DIR = os.environ.get("BATH_SEARCH_DIR", "/opt/bath-search")
 PROWLARR = os.environ.get("BATH_PROWLARR", "http://127.0.0.1:9696")
 DUB_RE = __import__("re").compile(
     r"(مدبلج|دبلج|arabic[ ._-]*dub|ar[ ._-]?dub|dubbed[ ._-]*(to[ ._-]*)?arabic|arabic[ ._-]*audio|\bar[ ._-]?audio\b|\barabic[ ._-]+(dubbed|dubbing)\b)", 2)
-DUB_WORDS = ["مدبلج", "Arabic Dubbed", "Arabic Dub", "AR DUB", "مدبلج للعربية"]
+DUB_WORDS = ["مدبلج", "Arabic Dubbed", "Arabic Dub", "AR DUB", "مدبلج للعربية", "MULTi"]
 _grab = {}            # id → Prowlarr download url (for results without a magnet)
 _grab_lock = threading.Lock()
 
@@ -134,42 +134,24 @@ def magnet_of(x):
     return ""
 
 
-def search(queries, dub=False):
+def search(queries, dub=False, emit=None):
+    """All sites, each on its own (≤ ~25 s). With [emit], each site's results are sent as they come."""
     key = prowlarr_key()
     if not key:
         return None
     if dub:
         base = [q for q in queries if q]
         queries = [f"{q} {w}".strip() for q in (base or [""]) for w in DUB_WORDS] + base
-    results, errors = [], []
+    out, errors, seen = [], [], set()
+    lock = threading.Lock()
 
-    # Each site on its own, at most ~25 s: one slow site doesn't hold up the others.
-    def run(q, ix):
-        try:
-            results.extend(prowlarr_search(q, key, indexer=ix))
-        except Exception as e:
-            errors.append(str(e))
-
-    try:
-        ids = prowlarr_indexers(key) or [None]
-    except Exception:
-        ids = [None]
-    threads = [threading.Thread(target=run, args=(q, ix), daemon=True)
-               for q in dict.fromkeys(queries) if q for ix in ids]
-    for t in threads:
-        t.start()
-    deadline = time.time() + 30
-    for t in threads:
-        t.join(max(0.1, deadline - time.time()))
-    results = list(results)
-    seen, out = set(), []
-    for x in results:
+    def norm(x):
         if (x.get("protocol") or "torrent") != "torrent":
-            continue
+            return None
         mag = magnet_of(x)
         ident = (x.get("infoHash") or "").lower() or x.get("guid") or x.get("title")
         if ident in seen:
-            continue
+            return None
         seen.add(ident)
         item = {
             "title": x.get("title") or "",
@@ -188,9 +170,38 @@ def search(queries, dub=False):
                 for k in [k for k, (_, t0) in _grab.items() if time.time() - t0 > 7200]:
                     _grab.pop(k, None)
             item["grab"] = gid
-        out.append(item)
-    out.sort(key=lambda r: (not (dub and r["dub"]), -r["seeders"]))
-    return {"results": out[:150], "errors": len(errors), "error": errors[0][:200] if errors else ""}
+        return item
+
+    def run(q, ix):
+        try:
+            got = prowlarr_search(q, key, indexer=ix)
+        except Exception as e:
+            with lock:
+                errors.append(str(e))
+            return
+        with lock:
+            batch = [i for i in (norm(x) for x in got) if i]
+            out.extend(batch)
+            if emit and batch:
+                try:
+                    emit({"results": batch})
+                except Exception:
+                    pass
+
+    try:
+        ids = prowlarr_indexers(key) or [None]
+    except Exception:
+        ids = [None]
+    threads = [threading.Thread(target=run, args=(q, ix), daemon=True)
+               for q in dict.fromkeys(queries) if q for ix in ids]
+    for t in threads:
+        t.start()
+    deadline = time.time() + 30
+    for t in threads:
+        t.join(max(0.1, deadline - time.time()))
+    with lock:
+        res = sorted(out, key=lambda r: (not (dub and r["dub"]), -r["seeders"]))
+        return {"results": res[:200], "errors": len(errors), "error": errors[0][:200] if errors else ""}
 
 
 def grab(gid):
@@ -218,6 +229,71 @@ def grab(gid):
                 data = r2.read()
                 return ("torrent", data) if data[:1] == b"d" else None
     return None
+
+
+# ───────────────────────── Arabic audio check ─────────────────────────
+# Opens a result on TorrServer, reads the audio tracks of its biggest video, then lets it go.
+# Costs the server's internet only (a few MB), never the phone's.
+VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm", ".mov")
+_probe_cache = {}
+
+
+def ts_call(body, timeout=20):
+    import urllib.request as ur
+    req = ur.Request(f"{TS_URL}/torrents", data=json.dumps(body).encode(), method="POST",
+                     headers={"Content-Type": "application/json", **({"Authorization": ts_auth_header()} if ts_auth_header() else {})})
+    with ur.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+        return json.loads(raw) if raw.strip() else None
+
+
+def probe_audio(magnet):
+    """→ {"arabic": True/False/None, "langs": [...]} (None = couldn't tell in time)."""
+    m = __import__("re").search(r"btih:([0-9a-zA-Z]+)", magnet or "")
+    if not m:
+        return {"arabic": None, "langs": []}
+    h = m.group(1).lower()
+    if h in _probe_cache:
+        return _probe_cache[h]
+    existing = {t.get("hash", "").lower() for t in (ts_call({"action": "list"}) or [])}
+    added = h not in existing
+    try:
+        if added:
+            ts_call({"action": "add", "link": magnet, "save_to_db": False}, timeout=30)
+        files, t0 = [], time.time()
+        while time.time() - t0 < 25:
+            t = ts_call({"action": "get", "hash": h}) or {}
+            files = t.get("file_stats") or []
+            if files:
+                break
+            time.sleep(1)
+        vids = [f for f in files if f.get("path", "").lower().endswith(VIDEO_EXT)]
+        if not vids:
+            return {"arabic": None, "langs": []}
+        big = max(vids, key=lambda f: f.get("length", 0))
+        auth = ts_auth_header()
+        cmd = [FFPROBE, "-v", "quiet", "-print_format", "json", "-show_streams", "-select_streams", "a"]
+        if auth:
+            cmd += ["-headers", f"Authorization: {auth}\r\n"]
+        cmd += [stream_url(h, big["id"])]
+        out = json.loads(subprocess.run(cmd, capture_output=True, timeout=40).stdout or b"{}")
+        langs = []
+        for x in out.get("streams") or []:
+            tg = x.get("tags") or {}
+            langs.append(((tg.get("language") or "") + " " + (tg.get("title") or "")).strip().lower())
+        ar = any(l.split(" ")[0] in ("ar", "ara", "arb", "arz") or "arab" in l or "عرب" in l for l in langs)
+        res = {"arabic": ar if out.get("streams") else None, "langs": langs}
+        if out.get("streams"):
+            _probe_cache[h] = res
+        return res
+    except Exception:
+        return {"arabic": None, "langs": []}
+    finally:
+        if added:
+            try:
+                ts_call({"action": "rem", "hash": h})
+            except Exception:
+                pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -277,10 +353,29 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {})
         if u.path == "/search":
             qs = [x.strip() for x in (q.get("q") or "").split("|")]
+            if q.get("stream") == "1" and prowlarr_key():
+                # One JSON line per site as it answers, then {"done": …}.
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+
+                def emit(obj):
+                    self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode())
+                    self.wfile.flush()
+                res = search(qs, dub=q.get("dub") == "1", emit=emit)
+                try:
+                    emit({"done": True, "errors": res["errors"]})
+                except Exception:
+                    pass
+                return
             res = search(qs, dub=q.get("dub") == "1")
             if res is None:
                 return self.send_json(503, {"error": "search not installed"})
             return self.send_json(200, res)
+        if u.path == "/probe":
+            return self.send_json(200, probe_audio(q.get("magnet", "")))
         if u.path == "/grab":
             g = grab(q.get("id", ""))
             if g is None:

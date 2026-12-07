@@ -1111,6 +1111,7 @@ fun SettingsScreen() {
     fun changed() { tick++ }
     var editKey by remember { mutableStateOf(false) }
     var editOsKey by remember { mutableStateOf(false) }
+    var editTmdb by remember { mutableStateOf(false) }
     var cacheSize by remember { mutableLongStateOf(0L) }
     var libSize by remember { mutableLongStateOf(0L) }
     LaunchedEffect(tick) {
@@ -1175,6 +1176,13 @@ fun SettingsScreen() {
                             Text(if (Settings.osKey(context).isBlank()) "مش متحط" else "متحط ✓ • بيجيب ترجمة متظبطة على النسخة بالظبط", color = Muted, fontSize = 12.sp)
                         }
                         TextButton(onClick = { editOsKey = true }) { Text("تعديل", color = Accent) }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("مفتاح TMDB (البحث الذكي)")
+                            Text(if (Settings.tmdbKey(context).isBlank()) "مش متحط • بيخلّي البحث يلاقي الفيلم بالظبط حتى لو كتبته بالعربي" else "متحط ✓", color = Muted, fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { editTmdb = true }) { Text("تعديل", color = Accent) }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -1275,6 +1283,7 @@ fun SettingsScreen() {
         }
     }
 
+    if (editTmdb) KeyDialog("مفتاح TMDB", Settings.tmdbKey(context), onSave = { Settings.setTmdbKey(context, it); editTmdb = false; changed() }) { editTmdb = false }
     if (editOsKey) KeyDialog("مفتاح OpenSubtitles", Settings.osKey(context), onSave = { Settings.setOsKey(context, it); editOsKey = false; changed() }) { editOsKey = false }
     if (editKey) {
         var key by remember { mutableStateOf(Settings.subdlKey(context)) }

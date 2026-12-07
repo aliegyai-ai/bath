@@ -50,7 +50,17 @@ class BrowseTab(
     title: String, val site: Site?, startUrl: String, val query: String? = null,
     /** «مدبلج عربي» search, and ready-made searches (several queries at once) from the home chips. */
     val dub: Boolean = false, val queries: List<String>? = null,
+    /** «بحث ذكي»: the film/series picked from TMDB (only its releases are shown). */
+    chosen: TmdbPick? = null,
 ) {
+    var chosen by mutableStateOf(chosen)
+    /** TMDB's matches for the words typed, to pick from. "" not asked · "…" · "ok" · "none" */
+    val picks = mutableStateListOf<TmdbPick>()
+    var pickState by mutableStateOf("")
+    /** Show everything the sites returned, not only releases that match the picked film. */
+    var showAll by mutableStateOf(false)
+    /** Arabic audio found inside a result (server checked): magnet → true/false/null(checking). */
+    val arabic = mutableStateMapOf<String, Boolean?>()
     val id = nextId++
     var title by mutableStateOf(title)
     var url by mutableStateOf(startUrl)
@@ -199,7 +209,8 @@ object Browser {
     /** Same search again with «مدبلج عربي» on/off (replaces the tab). */
     fun toggleDub(tab: BrowseTab) {
         val i = tabs.indexOf(tab).takeIf { it >= 0 } ?: return
-        val t = BrowseTab((if (!tab.dub) "🎙️ " else "بحث: ") + tab.query, null, "", tab.query, !tab.dub, tab.queries)
+        val t = BrowseTab((if (!tab.dub) "🎙️ " else "بحث: ") + (tab.chosen?.title ?: tab.query), null, "", tab.query, !tab.dub, tab.queries, tab.chosen)
+        t.pickState = tab.pickState
         tabs[i] = t; save()
         runSearch(t)
     }
@@ -209,20 +220,92 @@ object Browser {
         val q = tab.query ?: return
         tab.searched = true
         if (!Settings.serverOn(ctx)) { tab.engine = "off"; runSiteSearch(tab); return }
-        tab.engine = "…"
-        tab.found.clear()
+        // «بحث ذكي»: first find which film/series it is (unless already picked or a ready-made search).
+        if (tab.chosen == null && tab.queries == null && Settings.tmdbKey(ctx).isNotBlank() && tab.pickState != "skip") {
+            tab.pickState = "…"
+            scope.launch {
+                val r = Tmdb.search(ctx, q)
+                if (r.isNullOrEmpty()) { tab.pickState = "none"; runEngine(tab, ctx) }
+                else { tab.picks.clear(); tab.picks.addAll(r); tab.pickState = "ok" }
+            }
+            return
+        }
+        runEngine(tab, ctx)
+    }
+
+    /** The user picked the film: search its English name (+ year) and keep only its releases. */
+    fun choose(tab: BrowseTab, p: TmdbPick) {
+        val ctx = app ?: return
         scope.launch {
-            val r = ServerApi.search(tab.queries ?: listOf(q), tab.dub)
-            if (r == null) { tab.engine = "off"; runSiteSearch(tab); return@launch }
-            tab.found.addAll(sortFound(r, ctx, dubFirst = tab.dub || tab.queries != null))
-            tab.engine = "ok"
+            Tmdb.english(ctx, p)
+            tab.chosen = p
+            tab.title = (if (tab.dub) "🎙️ " else "") + p.title.ifBlank { p.english }
+            save()
+            runEngine(tab, ctx)
         }
     }
 
-    private fun sortFound(l: List<ServerApi.SearchHit>, ctx: Context, dubFirst: Boolean): List<ServerApi.SearchHit> {
+    /** Search the words as typed (no film picked). */
+    fun skipPick(tab: BrowseTab) {
+        val ctx = app ?: return
+        tab.pickState = "skip"
+        runEngine(tab, ctx)
+    }
+
+    private fun runEngine(tab: BrowseTab, ctx: Context) {
+        val q = tab.query ?: return
+        val p = tab.chosen
+        val queries = tab.queries ?: when {
+            p == null -> listOf(Tmdb.normalizeDigits(q))
+            p.tv -> listOf(p.english)
+            else -> listOfNotNull("${p.english} ${p.year ?: ""}".trim(), p.english.takeIf { p.year != null })
+        }
+        tab.engine = "…"
+        tab.found.clear()
+        tab.arabic.clear()
+        scope.launch {
+            val ok = ServerApi.searchStream(queries, tab.dub) { batch ->
+                withContext(Dispatchers.Main) {
+                    val keep = tab.found.toMutableList().apply { addAll(batch) }
+                    tab.found.clear(); tab.found.addAll(sortFound(keep, ctx, dubFirst = tab.dub || tab.queries != null))
+                }
+            }
+            if (!ok && tab.found.isEmpty()) { tab.engine = "off"; runSiteSearch(tab); return@launch }
+            tab.engine = "ok"
+            probeArabic(tab, ctx)
+        }
+    }
+
+    /** The server looks inside the best few results for an Arabic audio track. */
+    private fun probeArabic(tab: BrowseTab, ctx: Context) {
+        if (!Settings.arabicAudio(ctx) && !tab.dub && tab.queries == null) return
+        val p = tab.chosen
+        val cands = tab.found.filter { it.magnet.isNotBlank() && (p == null || tab.showAll || Tmdb.matches(it.title, p)) }
+            .sortedByDescending { it.seeders }.take(8)
+        cands.forEach { tab.arabic[it.magnet] = null }
+        val sem = kotlinx.coroutines.sync.Semaphore(3)
+        cands.forEach { h ->
+            scope.launch {
+                sem.acquire()
+                try {
+                    val r = ServerApi.probeArabic(h.magnet)
+                    tab.arabic[h.magnet] = r
+                    if (r == true) {
+                        val l = tab.found.toList()
+                        tab.found.clear(); tab.found.addAll(sortFound(l, ctx, dubFirst = true, arabic = tab.arabic))
+                    }
+                } finally { sem.release() }
+            }
+        }
+    }
+
+    private fun sortFound(
+        l: List<ServerApi.SearchHit>, ctx: Context, dubFirst: Boolean, arabic: Map<String, Boolean?> = emptyMap(),
+    ): List<ServerApi.SearchHit> {
         val saver = Settings.serverOn(ctx) && Settings.saverProfile(ctx) != "orig"
         return l.sortedWith(
-            compareBy<ServerApi.SearchHit> { if (dubFirst && it.dub) 0 else 1 }
+            compareBy<ServerApi.SearchHit> { if (arabic[it.magnet] == true) 0 else 1 }
+                .thenBy { if (dubFirst && it.dub) 0 else 1 }
                 .thenBy { if (saver && (it.codec == "x265" || it.quality == "2160p")) 1 else 0 }
                 .thenByDescending { it.seeders },
         )
