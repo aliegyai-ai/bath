@@ -515,6 +515,7 @@ fun App(
                             onLibrary = { screen = Screen.Main(Tab.Library) },
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
                             onDubPreset = { label, qs -> Browser.searchPreset(label, qs); showBrowser() },
+                            onTelegram = { Browser.tgOpen = true; showBrowser() },
                         )
                         Tab.Library -> LibraryScreen(
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
@@ -787,6 +788,7 @@ fun HomeScreen(
     onLibrary: () -> Unit,
     onPlay: (LibraryItem) -> Unit,
     onDubPreset: (String, List<String>) -> Unit = { _, _ -> },
+    onTelegram: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var text by rememberSaveable { mutableStateOf("") }
@@ -869,6 +871,10 @@ fun HomeScreen(
                                 .clickable { onDubPreset(label, qs) }.padding(horizontal = 16.dp, vertical = 10.dp),
                         ) { Text(label, color = Ivory) }
                     }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(20.dp)).background(Card).border(1.dp, Accent, RoundedCornerShape(20.dp))
+                            .clickable(onClick = onTelegram).padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) { Text("✈️ قنواتي في تليجرام", color = Ivory) }
                 }
             }
 

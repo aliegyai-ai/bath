@@ -63,6 +63,11 @@ class BrowseTab(
     val media = mutableStateListOf<String>()
     /** Internet Archive results. */
     val archive = mutableStateListOf<ArchiveHit>()
+    /** Telegram results (the server's backup account). "" not asked · "…" · "ok" · "off" */
+    val tg = mutableStateListOf<TgHit>()
+    val tgChannels = mutableStateListOf<TgChannel>()
+    var tgState by mutableStateOf("")
+    var tgMore by mutableStateOf(false)
     /** Arabic audio found inside a result (server checked): magnet → true/false/null(checking). */
     val arabic = mutableStateMapOf<String, Boolean?>()
     val id = nextId++
@@ -108,6 +113,9 @@ object Browser {
     /** Play a website's video in the app's player: (url, headers, title). */
     var onPlayWeb: (String, Map<String, String>, String) -> Unit = { _, _, _ -> }
     var message by mutableStateOf<String?>(null)
+    /** «قنواتي في تليجرام» window, and the channel open in it. */
+    var tgOpen by mutableStateOf(false)
+    var tgChannel by mutableStateOf<TgChannel?>(null)
     /** A link you long-pressed (shows the link menu). */
     var linkMenu by mutableStateOf<String?>(null)
 
@@ -277,6 +285,18 @@ object Browser {
             val r = ArchiveOrg.search(aq.distinct(), arabicOnly = tab.dub || tab.queries != null)
             tab.archive.clear(); tab.archive.addAll(r)
         }
+        // Telegram (the server's backup account), alongside.
+        tab.tg.clear(); tab.tgChannels.clear(); tab.tgMore = false
+        if (Settings.serverOn(ctx)) {
+            tab.tgState = "…"
+            scope.launch {
+                val tq = (listOfNotNull(p?.title, p?.english, if (p == null) Tmdb.normalizeDigits(q) else null) + (tab.queries ?: emptyList())).distinct()
+                val r = TgApi.search(tq, tab.dub || tab.queries != null)
+                if (r == null) { tab.tgState = "off"; return@launch }
+                tab.tg.addAll(r.first); tab.tgChannels.addAll(r.second)
+                tab.tgState = "ok"
+            }
+        } else tab.tgState = "off"
         scope.launch {
             val ok = ServerApi.searchStream(queries, tab.dub) { batch ->
                 withContext(Dispatchers.Main) {
@@ -541,6 +561,12 @@ object Browser {
         }
         tab.webView?.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}})", null)
         onPlayWeb(url, headers, tab.title)
+    }
+
+    /** A Telegram video: the server streams it (and shrinks it in saver mode). */
+    fun playTelegram(h: TgHit) {
+        tgOpen = false; tgChannel = null
+        onPlayWeb(TgApi.fileUrl(h), emptyMap(), h.title)
     }
 
     /** An Internet Archive result: find its video file and play it. */

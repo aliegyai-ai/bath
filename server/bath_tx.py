@@ -17,6 +17,7 @@ FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 FFPROBE = shutil.which("ffprobe") or "ffprobe"
 PROXY_DIR = os.environ.get("BATH_PROXY_DIR", "/opt/bath-proxy")   # browser saver (mitmproxy)
 THREADS = os.environ.get("TX_THREADS", "0")  # 0 = all cores
+TG_URL = os.environ.get("TG_URL", "http://127.0.0.1:8092")      # bath-tg (Telegram), local only
 
 PROFILES = {
     # height, video crf, max bitrate, audio bitrate
@@ -348,6 +349,18 @@ def probe_web(u, headers):
     return info
 
 
+def tg_internal(u):
+    """The app's own Telegram link (…:8091/tg/file?c=&m=) → bath-tg directly (no password needed inside)."""
+    try:
+        pu = urllib.parse.urlparse(u)
+        if pu.path == "/tg/file" and pu.port == PORT:
+            q = urllib.parse.parse_qs(pu.query)
+            return f"{TG_URL}/file?c={int(q['c'][0])}&m={int(q['m'][0])}"
+    except Exception:
+        pass
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "bath-tx/1"
@@ -426,9 +439,14 @@ class Handler(BaseHTTPRequestHandler):
             if res is None:
                 return self.send_json(503, {"error": "search not installed"})
             return self.send_json(200, res)
+        if u.path.startswith("/tg/"):
+            return self.tg_proxy(u)
         if u.path in ("/txu", "/infou"):
             src = q.get("u", "")
-            if not public_url(src):
+            tg = tg_internal(src)
+            if tg:
+                src, q["hd"] = tg, ""
+            elif not public_url(src):
                 return self.send_json(400, {"error": "bad url"})
             if u.path == "/infou":
                 try:
@@ -463,6 +481,36 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/tx":
             return self.transcode(h, i, q.get("p", "480"), float(q.get("ss", "0") or 0), int(q.get("a", "0") or 0))
         self.send_json(404, {"error": "not found"})
+
+    def tg_proxy(self, u):
+        """Passes /tg/… through to bath-tg (Telegram), streaming, with Range for seeking."""
+        import http.client
+        pu = urllib.parse.urlparse(TG_URL)
+        conn = http.client.HTTPConnection(pu.hostname, pu.port, timeout=90)
+        hdrs = {k: v for k, v in (("Range", self.headers.get("Range")),) if v}
+        try:
+            conn.request("GET", u.path[3:] + ("?" + u.query if u.query else ""), headers=hdrs)
+            r = conn.getresponse()
+        except OSError:
+            return self.send_json(503, {"error": "telegram not installed"})
+        self.send_response(r.status)
+        for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Cache-Control"):
+            if r.getheader(k):
+                self.send_header(k, r.getheader(k))
+        if not r.getheader("Content-Length"):
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        self.end_headers()
+        try:
+            while True:
+                chunk = r.read(64 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        finally:
+            conn.close()
 
     def transcode(self, h, i, p, ss, audio=0):
         auth = ts_auth_header()

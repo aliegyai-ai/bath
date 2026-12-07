@@ -390,6 +390,7 @@ fun BrowseScreen(
         )
     }
 
+    if (Browser.tgOpen) TgDialog()
     if (confirmClose) AlertDialog(
         onDismissRequest = { confirmClose = false },
         containerColor = Bg,
@@ -566,6 +567,7 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
             items(shown, key = { "e" + it.magnet + it.grab + it.title }) { h ->
                 EngineCard(h, saver, if (tab.arabic.containsKey(h.magnet)) tab.arabic[h.magnet] ?: NULL_CHECKING else null)
             }
+            if (tab.tgState == "…" || tab.tgState == "ok") item { TgResults(tab) }
             if (tab.archive.isNotEmpty()) {
                 item { SectionTitle("📼 من أرشيف الإنترنت") }
                 items(tab.archive, key = { "a" + it.id }) { h ->

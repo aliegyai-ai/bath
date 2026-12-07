@@ -154,7 +154,7 @@ object ServerApi {
     }
 
     // ── «توفير الباقة»: bath-tx on port 8091 shrinks the video on the server ──
-    private val txBase: String
+    val txBase: String
         get() = Uri.parse(url).let { u -> "${u.scheme ?: "http"}://${u.host}:8091" }
 
     fun txUrl(hash: String, file: ServerFile, profile: String, startSec: Double, audio: Int = 0): String =
