@@ -142,8 +142,13 @@ class RoutingDataSource(private val context: android.content.Context, private va
         val ds: DataSource = when {
             isTorrent -> TorrentDataSource(stream!!)
             // Streaming from the user's own TorrServer (needs the login)
+            // The user's own server gets the login; any other site gets only its own headers.
             scheme == "http" || scheme == "https" -> DefaultHttpDataSource.Factory()
-                .setDefaultRequestProperties(mapOf("Authorization" to ServerApi.authHeader))
+                .setDefaultRequestProperties(
+                    if (dataSpec.uri.host == Uri.parse(ServerApi.url).host) mapOf("Authorization" to ServerApi.authHeader)
+                    else PlayerHeaders.current,
+                )
+                .apply { PlayerHeaders.current["User-Agent"]?.let { setUserAgent(it) } }
                 .setConnectTimeoutMs(20_000).setReadTimeoutMs(60_000)
                 .setAllowCrossProtocolRedirects(true)
                 .createDataSource()

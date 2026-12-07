@@ -59,6 +59,10 @@ class BrowseTab(
     var pickState by mutableStateOf("")
     /** Show everything the sites returned, not only releases that match the picked film. */
     var showAll by mutableStateOf(false)
+    /** Videos this page is playing (caught from its requests) → «▶ شغّل في بث». */
+    val media = mutableStateListOf<String>()
+    /** Internet Archive results. */
+    val archive = mutableStateListOf<ArchiveHit>()
     /** Arabic audio found inside a result (server checked): magnet → true/false/null(checking). */
     val arabic = mutableStateMapOf<String, Boolean?>()
     val id = nextId++
@@ -101,6 +105,8 @@ object Browser {
     /** Straight to playing / downloading (the result cards' ▶ and ⬇). */
     var onPlayInput: (Input) -> Unit = {}
     var onDownloadInput: (Input) -> Unit = {}
+    /** Play a website's video in the app's player: (url, headers, title). */
+    var onPlayWeb: (String, Map<String, String>, String) -> Unit = { _, _, _ -> }
     var message by mutableStateOf<String?>(null)
     /** A link you long-pressed (shows the link menu). */
     var linkMenu by mutableStateOf<String?>(null)
@@ -263,6 +269,14 @@ object Browser {
         tab.engine = "…"
         tab.found.clear()
         tab.arabic.clear()
+        tab.archive.clear()
+        // The Internet Archive, alongside (Arabic names too).
+        scope.launch {
+            val aq = (listOfNotNull(p?.title, p?.english, if (p == null) q else null) + (tab.queries ?: emptyList()))
+                .flatMap { if (tab.dub) listOf("$it مدبلج", it) else listOf(it) }
+            val r = ArchiveOrg.search(aq.distinct(), arabicOnly = tab.dub || tab.queries != null)
+            tab.archive.clear(); tab.archive.addAll(r)
+        }
         scope.launch {
             val ok = ServerApi.searchStream(queries, tab.dub) { batch ->
                 withContext(Dispatchers.Main) {
@@ -450,14 +464,20 @@ object Browser {
                     }
                 }
 
-                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                    if (isAd(request.url.host)) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    if (isAd(request.url.host)) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    noteMedia(tab, request.url.toString())
+                    return null
+                }
 
                 override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
                     if (BrowserSaver.trusts(error)) handler.proceed() else handler.cancel()
                 }
 
-                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { tab.loading = true; tab.url = url }
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    if (url != tab.url) tab.media.clear()
+                    tab.loading = true; tab.url = url
+                }
 
                 override fun onPageFinished(view: WebView, url: String) {
                     tab.loading = false; tab.url = url
@@ -490,6 +510,48 @@ object Browser {
         }
         tab.webView = wv
         return wv
+    }
+
+    // ───────────────────────── Videos in pages ─────────────────────────
+
+    private val MEDIA = Regex("""\.(m3u8|mp4|webm|mkv|m4v|mov)(\?|$)""", RegexOption.IGNORE_CASE)
+
+    /** A page asked for a video file (also inside its frames): remember it for «▶ شغّل في بث». */
+    private fun noteMedia(tab: BrowseTab, url: String) {
+        val path = url.substringBefore('?').lowercase()
+        if (!MEDIA.containsMatchIn(url.substringBefore('#')) || path.endsWith(".ts")) return
+        if (Regex("""(preview|thumb|sprite|poster|trailer-ad|/ads?/)""").containsMatchIn(path)) return
+        main.post {
+            if (url !in tab.media) {
+                // A master playlist (m3u8) first: it has every quality.
+                if (path.endsWith(".m3u8")) tab.media.add(0, url) else tab.media.add(url)
+                while (tab.media.size > 12) tab.media.removeAt(tab.media.size - 1)
+            }
+        }
+    }
+
+    /** Plays [url] (caught in [tab]'s page) in the app's player, with the page's headers. */
+    fun playMedia(tab: BrowseTab, url: String) {
+        val ctx = app ?: return
+        val headers = buildMap {
+            put("Referer", tab.url)
+            Uri.parse(tab.url).let { u -> if (u.scheme != null && u.host != null) put("Origin", "${u.scheme}://${u.host}") }
+            put("User-Agent", if (Settings.desktopMode(ctx)) DESKTOP_UA else WebSettings.getDefaultUserAgent(ctx))
+            CookieManager.getInstance().getCookie(url)?.let { put("Cookie", it) }
+        }
+        tab.webView?.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}})", null)
+        onPlayWeb(url, headers, tab.title)
+    }
+
+    /** An Internet Archive result: find its video file and play it. */
+    fun playArchive(h: ArchiveHit) {
+        scope.launch {
+            message = "بيجيب الفيديو من الأرشيف…"
+            val url = ArchiveOrg.videoUrl(h.id)
+            if (url == null) { message = "ملقيتش فيديو في الصفحة دي"; return@launch }
+            message = null
+            onPlayWeb(url, emptyMap(), h.title)
+        }
     }
 
     // ───────────────────────── Merged search ─────────────────────────

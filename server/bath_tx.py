@@ -296,6 +296,58 @@ def probe_audio(magnet):
                 pass
 
 
+# ───────────────────────── Web videos (from any site, via the app's browser) ─────────────────────────
+def web_headers(q):
+    """The page's headers the site wants (Referer, User-Agent, Cookie) → ffmpeg's -headers string."""
+    try:
+        hd = json.loads(base64.urlsafe_b64decode((q.get("hd") or "e30=").encode()).decode() or "{}")
+    except Exception:
+        hd = {}
+    allowed = {"referer", "user-agent", "cookie", "origin"}
+    return "".join(f"{k}: {v}\r\n" for k, v in hd.items() if k.lower() in allowed and "\n" not in str(v))
+
+
+def public_url(u):
+    """Only real internet addresses (never this server's own services)."""
+    import ipaddress, socket
+    try:
+        pu = urllib.parse.urlparse(u)
+        if pu.scheme not in ("http", "https") or not pu.hostname:
+            return False
+        for fam, *_rest, addr in socket.getaddrinfo(pu.hostname, pu.port or (443 if pu.scheme == "https" else 80)):
+            ip = ipaddress.ip_address(addr[0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+_web_info = {}
+
+
+def probe_web(u, headers):
+    if u in _web_info:
+        return _web_info[u]
+    cmd = [FFPROBE, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"]
+    if headers:
+        cmd += ["-headers", headers]
+    cmd += [u]
+    out = json.loads(subprocess.run(cmd, capture_output=True, timeout=60).stdout or b"{}")
+    dur = float(out.get("format", {}).get("duration") or 0)
+    streams = out.get("streams") or []
+    video = next((x for x in streams if x.get("codec_type") == "video"), {})
+    audio = []
+    for x in streams:
+        if x.get("codec_type") == "audio":
+            tg = x.get("tags") or {}
+            audio.append({"i": len(audio), "lang": (tg.get("language") or "").lower(), "title": tg.get("title") or ""})
+    info = {"duration": dur, "vcodec": video.get("codec_name", ""), "height": video.get("height", 0), "audio": audio}
+    if streams:
+        _web_info[u] = info
+    return info
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "bath-tx/1"
@@ -374,6 +426,17 @@ class Handler(BaseHTTPRequestHandler):
             if res is None:
                 return self.send_json(503, {"error": "search not installed"})
             return self.send_json(200, res)
+        if u.path in ("/txu", "/infou"):
+            src = q.get("u", "")
+            if not public_url(src):
+                return self.send_json(400, {"error": "bad url"})
+            if u.path == "/infou":
+                try:
+                    return self.send_json(200, probe_web(src, web_headers(q)))
+                except Exception as e:
+                    return self.send_json(500, {"error": str(e)})
+            return self.transcode_input(src, web_headers(q), "web|" + src, q.get("p", "480"),
+                                        float(q.get("ss", "0") or 0), int(q.get("a", "0") or 0))
         if u.path == "/probe":
             return self.send_json(200, probe_audio(q.get("magnet", "")))
         if u.path == "/grab":
@@ -402,15 +465,21 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(404, {"error": "not found"})
 
     def transcode(self, h, i, p, ss, audio=0):
-        height, crf, maxrate, abr = PROFILES.get(p, PROFILES["480"])
         auth = ts_auth_header()
+        self.transcode_input(stream_url(h, i), f"Authorization: {auth}\r\n" if auth else "", f"{h}|{i}", p, ss, audio)
+
+    def transcode_input(self, src, headers, ident, p, ss, audio=0):
+        """Shrinks [src] (a TorrServer stream or a web video) live into MPEG-TS."""
+        height, crf, maxrate, abr = PROFILES.get(p, PROFILES["480"])
         cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin"]
         if ss > 0:
             cmd += ["-ss", f"{ss:.3f}"]
-        if auth:
-            cmd += ["-headers", f"Authorization: {auth}\r\n"]
+        if headers:
+            cmd += ["-headers", headers]
+        if ".m3u8" in src.split("?")[0].lower():
+            cmd += ["-allowed_extensions", "ALL", "-protocol_whitelist", "file,http,https,tcp,tls,crypto"]
         cmd += [
-            "-i", stream_url(h, i),
+            "-i", src,
             "-map", "0:v:0", "-map", f"0:a:{max(0, audio)}?", "-sn", "-dn",
             "-vf", f"scale=-2:'min({height},ih)':flags=fast_bilinear,format=yuv420p",
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode",
@@ -421,7 +490,7 @@ class Handler(BaseHTTPRequestHandler):
             "-f", "mpegts", "-muxdelay", "0", "pipe:1",
         ]
         # One running stream per video: a seek replaces the old ffmpeg.
-        key = f"{self.client_address[0]}|{h}|{i}"
+        key = f"{self.client_address[0]}|{ident}"
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         with _lock:
             old = _active.get(key)

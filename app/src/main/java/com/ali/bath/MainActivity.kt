@@ -460,6 +460,7 @@ fun App(
         val src = p.source
         if (src is PlaySource.Local) { goMain(Tab.Library); return }
         if (src is PlaySource.External) { goMain(); return }
+        if (src is PlaySource.Web) { goMain(); return }
         if (src is PlaySource.Server) {
             // Playing a file of a server download from the Downloads tab: just go back there.
             if (Downloads.tasks.value.any { it.hash == src.hash && it.server && !it.library && !it.done }) { goMain(Tab.Downloads); return }
@@ -525,6 +526,10 @@ fun App(
                             onTorrentBytes = { b, n -> askTorrent = Input.TorrentBytes(b, n) },
                             onPlayInput = { i -> open(i) },
                             onDownloadInput = { i -> newDownload(i) },
+                            onPlayWeb = { url, headers, title ->
+                                val dir = java.io.File(context.cacheDir, "web/subs").apply { mkdirs() }
+                                screen = Screen.Playing(PlaySource.Web(url, headers, title, dir), listOf(Version("الأصلية", Input.Magnet(""), null)), 0)
+                            },
                         )
                         Tab.Downloads -> DownloadsScreen(
                             onNew = { showNewDl = true },
@@ -770,6 +775,7 @@ val DUB_PRESETS = listOf(
     "كرتون مدبلج" to listOf("كرتون مدبلج", "انمي مدبلج", "Disney Arabic Dubbed", "Pixar Arabic Dubbed", "Animation Arabic Dubbed"),
     "أفلام مدبلجة" to listOf("فيلم مدبلج", "مدبلج للعربية", "Arabic Dubbed 1080p", "Arabic Dubbed 720p"),
     "مسلسلات مدبلجة" to listOf("مسلسل مدبلج", "مسلسل تركي مدبلج", "Arabic Dubbed S01"),
+    "📼 الأرشيف العربي" to listOf("مدبلج", "كرتون مدبلج", "سبيستون", "Arabic dubbed cartoon"),
 )
 
 @Composable

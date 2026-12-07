@@ -114,6 +114,21 @@ sealed interface PlaySource {
         override val title get() = file.name.substringBeforeLast('.')
     }
 
+    /**
+     * A video from a website (the browser's «▶ شغّل في بث», archive.org). [headers] = what the site
+     * wants (Referer, User-Agent, Cookie); in «توفير الباقة» the server fetches and shrinks it.
+     */
+    data class Web(
+        val url: String,
+        val headers: Map<String, String>,
+        override val title: String,
+        override val subsDir: File,
+    ) : PlaySource {
+        override val uri: Uri get() = Uri.parse(url)
+        override val fileName get() = title.ifBlank { Uri.parse(url).lastPathSegment ?: "video" }
+        override val sizeBytes get() = 0L
+    }
+
     /** A finished download or any video opened from another app. */
     data class External(
         override val uri: Uri,
@@ -176,12 +191,17 @@ fun PlayerScreen(
     val activity = context as? ComponentActivity
     val stream = (source as? PlaySource.Torrent)?.stream
     val server = source as? PlaySource.Server
+    val web = source as? PlaySource.Web
+    // Videos from sites: the site's headers for direct playing (never the server's login).
+    DisposableEffect(web) { PlayerHeaders.current = web?.headers ?: emptyMap(); onDispose { PlayerHeaders.current = emptyMap() } }
+    /** Can the server shrink this one? (a TorrServer file, or a web video while the server is on) */
+    val shrinkable = server != null || (web != null && Settings.serverOn(context))
     val live = stream != null || server != null
     // «توفير الباقة»: the server shrinks the video; the stream starts at [txBase] ms.
-    var profile by remember { mutableStateOf(if (server != null) Settings.saverProfile(context) else "orig") }
+    var profile by remember { mutableStateOf(if (shrinkable) Settings.saverProfile(context) else "orig") }
     var saverOk by remember { mutableStateOf(true) }
     /** Read at call time (also from long-running loops), never a stale copy. */
-    fun isTx() = server != null && profile != "orig" && saverOk
+    fun isTx() = shrinkable && profile != "orig" && saverOk
     val tx = isTx()
     var txBase by remember {
         mutableLongStateOf(
@@ -262,6 +282,7 @@ fun PlayerScreen(
                     ServerApi.fetchRange(source.hash, f, f.size - 65_536, 65_536), f.size,
                 )
             }.getOrNull()
+            is PlaySource.Web -> null
         }
     }
 
@@ -316,14 +337,17 @@ fun PlayerScreen(
             .build()
         val wasPlaying = player.playWhenReady || player.mediaItemCount == 0
         if (tx) {
-            val sv = server!!
+            val url = if (server != null) ServerApi.txUrl(server.hash, server.file, profile, txBase / 1000.0, txAudio)
+                else ServerApi.txWebUrl(web!!.url, web.headers, profile, txBase / 1000.0, txAudio)
             val item = MediaItem.Builder()
-                .setUri(ServerApi.txUrl(sv.hash, sv.file, profile, txBase / 1000.0, txAudio))
+                .setUri(url)
                 .setMimeType(MimeTypes.VIDEO_MP2T)
                 .setSubtitleConfigurations(configs).build()
             player.setMediaItem(item, 0)
         } else {
-            val item = MediaItem.Builder().setUri(source.uri).setSubtitleConfigurations(configs).build()
+            val item = MediaItem.Builder().setUri(source.uri).setSubtitleConfigurations(configs)
+                .apply { if (web != null && web.url.substringBefore('?').endsWith(".m3u8", true)) setMimeType(MimeTypes.APPLICATION_M3U8) }
+                .build()
             if (player.currentPosition > 0 && !txWasOn) lastPos = player.currentPosition
             player.setMediaItem(item, lastPos)
         }
@@ -334,15 +358,15 @@ fun PlayerScreen(
     }
 
     // Saver mode: make sure the server's shrinking service is there, and learn the video length.
-    LaunchedEffect(server, profile) {
-        val sv = server ?: return@LaunchedEffect
+    LaunchedEffect(server, web, profile) {
+        if (server == null && web == null) return@LaunchedEffect
         if (profile == "orig") return@LaunchedEffect
         if (!ServerApi.saverAvailable()) {
             saverOk = false
             message = "«توفير الباقة» مش متركّب على السيرفر — شغال بالجودة الأصلية"
             return@LaunchedEffect
         }
-        val info = ServerApi.info(sv.hash, sv.file)
+        val info = if (server != null) ServerApi.info(server.hash, server.file) else ServerApi.infoWeb(web!!.url, web.headers)
         if (txDuration == 0L) txDuration = info.first
         heavyCodec = info.second == "hevc"
         txAudios = info.audio
@@ -356,9 +380,9 @@ fun PlayerScreen(
             }
         }
         val durSec = info.first / 1000.0
-        if (heavyCodec && !passthroughChecked && durSec > 60 && sv.file.size > 0) {
+        if (server != null && heavyCodec && !passthroughChecked && durSec > 60 && server.file.size > 0) {
             passthroughChecked = true
-            val mbPerHour = sv.file.size / 1_000_000.0 / (durSec / 3600)
+            val mbPerHour = server.file.size / 1_000_000.0 / (durSec / 3600)
             // ≈ 700 MB/hour or less: about what 480p costs anyway, so don't shrink it.
             if (mbPerHour <= 700) {
                 lastPos = absPos(player)
@@ -865,7 +889,7 @@ fun PlayerScreen(
                             }
                         }
                     }
-                    Sheet.Quality -> if (server != null) {
+                    Sheet.Quality -> if (shrinkable) {
                         SectionTitle("توفير الباقة")
                         Text("السيرفر بيصغّر الفيديو قبل ما يبعتهولك", color = Muted, fontSize = 13.sp)
                         Spacer(Modifier.height(6.dp))
@@ -1248,4 +1272,10 @@ internal fun x264Query(name: String): String {
     val cut = Regex("""(?i)\b(2160p|1440p|1080p|720p|576p|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|web-?(dl|rip)?|blu-?ray|brrip|bdrip|hdtv|10bit|hdr|remux)\b""").find(n)
     val base = (if (cut != null) n.substring(0, cut.range.first) else n).replace(Regex("""[\[\(\-\s]+$"""), "").replace(Regex("\\s+"), " ").trim()
     return "$base 720p x264"
+}
+
+
+/** The site's headers for a web video being played directly (Referer, User-Agent, Cookie). */
+object PlayerHeaders {
+    @Volatile var current: Map<String, String> = emptyMap()
 }

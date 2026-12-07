@@ -61,11 +61,12 @@ fun BrowseScreen(
     onTorrentBytes: (ByteArray, String) -> Unit,
     onPlayInput: (Input) -> Unit,
     onDownloadInput: (Input) -> Unit,
+    onPlayWeb: (String, Map<String, String>, String) -> Unit,
 ) {
     val context = LocalContext.current
     SideEffect {
         Browser.onMagnet = onMagnet; Browser.onTorrentBytes = onTorrentBytes
-        Browser.onPlayInput = onPlayInput; Browser.onDownloadInput = onDownloadInput
+        Browser.onPlayInput = onPlayInput; Browser.onDownloadInput = onDownloadInput; Browser.onPlayWeb = onPlayWeb
     }
     val tabs = Browser.tabs
     val current = Browser.current
@@ -302,6 +303,39 @@ fun BrowseScreen(
         }
     }
 
+    // «▶ شغّل في بث»: the page is playing a video → play it in the app's player (no site ads, saver).
+    var mediaPick by remember { mutableStateOf(false) }
+    val pageMedia = current?.media
+    if (current != null && !current.isResults && !pageMedia.isNullOrEmpty()) {
+        Box(Modifier.fillMaxSize().padding(bottom = 76.dp), contentAlignment = Alignment.BottomCenter) {
+            Button(
+                onClick = { if (pageMedia.size == 1) Browser.playMedia(current, pageMedia[0]) else mediaPick = true },
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Bg),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(6.dp))
+                Text("شغّل في بث" + if (pageMedia.size > 1) " (${pageMedia.size})" else "", fontSize = 16.sp)
+            }
+        }
+    }
+    if (mediaPick && current != null && !pageMedia.isNullOrEmpty()) AlertDialog(
+        onDismissRequest = { mediaPick = false },
+        containerColor = Bg,
+        title = { Text("فيه أكتر من فيديو في الصفحة", fontFamily = Ruqaa) },
+        text = {
+            Column {
+                pageMedia.forEachIndexed { i, u ->
+                    val kind = if (u.substringBefore('?').endsWith(".m3u8", true)) "بث (كل الجودات)" else u.substringBefore('?').substringAfterLast('.').uppercase()
+                    MenuRow(Icons.Rounded.PlayCircle, "فيديو ${i + 1} — $kind • ${Uri.parse(u).host?.removePrefix("www.").orEmpty()}") {
+                        mediaPick = false; Browser.playMedia(current, u)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { mediaPick = false }) { Text("إلغاء") } },
+    )
+
     Browser.message?.let {
         Box(Modifier.fillMaxSize().padding(bottom = 24.dp, start = 16.dp, end = 16.dp), contentAlignment = Alignment.BottomCenter) {
             Text(it, color = Ivory, modifier = Modifier.background(Color(0xE62A0C11), RoundedCornerShape(12.dp))
@@ -531,6 +565,27 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
             }
             items(shown, key = { "e" + it.magnet + it.grab + it.title }) { h ->
                 EngineCard(h, saver, if (tab.arabic.containsKey(h.magnet)) tab.arabic[h.magnet] ?: NULL_CHECKING else null)
+            }
+            if (tab.archive.isNotEmpty()) {
+                item { SectionTitle("📼 من أرشيف الإنترنت") }
+                items(tab.archive, key = { "a" + it.id }) { h ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card).border(1.dp, Line, RoundedCornerShape(14.dp))
+                            .combinedClickable(onClick = { Browser.playArchive(h) }, onLongClick = { Browser.open(h.page, null, "الأرشيف") })
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(h.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                            Text("أرشيف الإنترنت • ${h.downloads} مشاهدة" + (if (h.year.isNotBlank()) " • ${h.year}" else ""), color = Muted, fontSize = 12.sp)
+                        }
+                        FilledIconButton(onClick = { Browser.playArchive(h) },
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent, contentColor = Bg)) {
+                            Icon(Icons.Rounded.PlayArrow, "شغّل")
+                        }
+                    }
+                }
             }
             if (tab.engine == "ok" && !tab.sitesSearched) item {
                 OutlinedButton(onClick = { Browser.runSiteSearch(tab) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {

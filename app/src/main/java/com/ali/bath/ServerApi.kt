@@ -160,6 +160,30 @@ object ServerApi {
     fun txUrl(hash: String, file: ServerFile, profile: String, startSec: Double, audio: Int = 0): String =
         "$txBase/tx?hash=$hash&index=${file.id}&p=$profile&ss=${String.format(java.util.Locale.US, "%.2f", startSec)}&a=$audio"
 
+    private fun headersParam(h: Map<String, String>): String {
+        val o = JSONObject(); h.forEach { (k, v) -> o.put(k, v) }
+        return android.util.Base64.encodeToString(o.toString().toByteArray(), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+    }
+
+    /** A website's video, shrunk by the server. */
+    fun txWebUrl(url: String, headers: Map<String, String>, profile: String, startSec: Double, audio: Int = 0): String =
+        "$txBase/txu?u=${java.net.URLEncoder.encode(url, "UTF-8")}&hd=${headersParam(headers)}&p=$profile" +
+            "&ss=${String.format(java.util.Locale.US, "%.2f", startSec)}&a=$audio"
+
+    suspend fun infoWeb(url: String, headers: Map<String, String>): TxInfo = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = URL("$txBase/infou?u=${java.net.URLEncoder.encode(url, "UTF-8")}&hd=${headersParam(headers)}").openConnection() as HttpURLConnection
+            c.connectTimeout = 6_000; c.readTimeout = 70_000
+            c.setRequestProperty("Authorization", authHeader)
+            try {
+                val o = JSONObject(c.inputStream.use { String(it.readBytes()) })
+                val a = o.optJSONArray("audio")
+                TxInfo((o.optDouble("duration", 0.0) * 1000).toLong(), o.optString("vcodec"),
+                    (0 until (a?.length() ?: 0)).map { k -> a!!.getJSONObject(k).let { x -> TxAudio(x.optInt("i", k), x.optString("lang"), x.optString("title")) } })
+            } finally { c.disconnect() }
+        }.getOrDefault(TxInfo(0L, ""))
+    }
+
     /** Video length in ms (asked once; the server probes the file). 0 = unknown. */
     suspend fun duration(hash: String, file: ServerFile): Long = info(hash, file).first
 
