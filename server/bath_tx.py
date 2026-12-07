@@ -100,7 +100,7 @@ def prowlarr_key():
 def prowlarr_search(query, key, limit=100):
     url = f"{PROWLARR}/api/v1/search?" + urllib.parse.urlencode({"query": query, "type": "search", "limit": limit})
     req = __import__("urllib.request").request.Request(url, headers={"X-Api-Key": key})
-    with __import__("urllib.request").request.urlopen(req, timeout=50) as r:
+    with __import__("urllib.request").request.urlopen(req, timeout=100) as r:
         return json.loads(r.read() or b"[]")
 
 
@@ -163,7 +163,7 @@ def search(queries, dub=False):
             item["grab"] = gid
         out.append(item)
     out.sort(key=lambda r: (not (dub and r["dub"]), -r["seeders"]))
-    return {"results": out[:150], "errors": len(errors)}
+    return {"results": out[:150], "errors": len(errors), "error": errors[0][:200] if errors else ""}
 
 
 def grab(gid):
