@@ -77,6 +77,8 @@ class BrowseTab(
     var webMore by mutableStateOf(false)
     /** «مدبلج» mode hides what isn't dubbed; this shows it anyway. */
     var showNonDub by mutableStateOf(false)
+    /** Results nobody shares (0 sources, or known dead) are hidden; this shows them anyway. */
+    var showDead by mutableStateOf(false)
     /** Arabic audio found inside a result (server checked): magnet → true/false/null(checking). */
     val arabic = mutableStateMapOf<String, Boolean?>()
     val id = nextId++
@@ -360,8 +362,38 @@ object Browser {
         )
     }
 
+    /** The key a torrent is remembered by when it's dead: its info-hash, or title+size. */
+    fun deadKey(h: ServerApi.SearchHit) = btih(h.magnet) ?: "t:${h.title}|${h.size}"
+    private fun btih(magnet: String) = Regex("""(?i)btih:([a-z0-9]{32,40})""").find(magnet)?.groupValues?.get(1)?.lowercase()
+    fun isDead(ctx: Context, h: ServerApi.SearchHit) = deadKey(h) in Settings.dead(ctx)
+
+    /** What ▶ last played from the results (to find another version if it turns out dead). */
+    private var lastHit: Pair<BrowseTab, ServerApi.SearchHit>? = null
+    private var autoTries = 0
+
+    /**
+     * The torrent just opened has nobody sharing it: remember it as dead and pick the next best
+     * version of the same film from the same results. null = nothing else to try.
+     */
+    fun deadAndNext(input: Input): ServerApi.SearchHit? {
+        val ctx = app ?: return null
+        val (tab, h) = lastHit ?: return null
+        val inHash = (input as? Input.Magnet)?.let { btih(it.uri) }
+        if (inHash != null && btih(h.magnet) != null && inHash != btih(h.magnet)) return null   // not from the results
+        Settings.addDead(ctx, deadKey(h))
+        if (++autoTries > 3) return null
+        val pick = tab.chosen
+        val dead = Settings.dead(ctx)
+        val ok = tab.found.filter { it.seeders != 0 && deadKey(it) !in dead && (pick == null || Tmdb.matches(it.title, pick)) }
+        val next = ok.firstOrNull { it.quality == h.quality } ?: ok.firstOrNull() ?: return null
+        lastHit = tab to next
+        return next
+    }
+
     /** A result card's ▶ / ⬇: its magnet, or the server fetches it first. */
-    fun use(h: ServerApi.SearchHit, play: Boolean) {
+    fun use(h: ServerApi.SearchHit, play: Boolean, auto: Boolean = false) {
+        if (!auto) autoTries = 0
+        current?.let { lastHit = it to h }
         scope.launch {
             val input: Input? = if (h.magnet.isNotBlank()) Input.Magnet(h.magnet) else h.grab?.let { g ->
                 message = "بيجيب الرابط من الموقع…"

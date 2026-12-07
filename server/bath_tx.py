@@ -117,7 +117,7 @@ def prowlarr_search(query, key, limit=100, indexer=None, timeout=25):
     params = {"query": query, "type": "search", "limit": limit}
     if indexer is not None:
         params["indexerIds"] = indexer
-    url = f"{PROWLARR}/api/v1/search?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+    url = f"{PROWLARR}/api/v1/search?" + urllib.parse.urlencode(params, doseq=True, quote_via=urllib.parse.quote)
     import urllib.request as ur
     req = ur.Request(url, headers={"X-Api-Key": key})
     with ur.urlopen(req, timeout=timeout) as r:
@@ -157,7 +157,8 @@ def search(queries, dub=False, emit=None):
         item = {
             "title": x.get("title") or "",
             "size": x.get("size") or 0,
-            "seeders": x.get("seeders") or 0,
+            # bitmagnet (your own DHT index) has no seeder counts: -1 = «unknown, but it's alive in the DHT»
+            "seeders": (x.get("seeders") or 0) or (-1 if "bitmagnet" in (x.get("indexer") or "").lower() else 0),
             "leechers": x.get("leechers") or 0,
             "site": x.get("indexer") or "",
             "date": (x.get("publishDate") or "")[:10],
@@ -173,9 +174,14 @@ def search(queries, dub=False, emit=None):
             item["grab"] = gid
         return item
 
+    gate = threading.Semaphore(32)          # many sites × many words: don't drown Prowlarr
+
     def run(q, ix):
         try:
-            got = prowlarr_search(q, key, indexer=ix)
+            with gate:
+                if time.time() > deadline - 2:
+                    return
+                got = prowlarr_search(q, key, indexer=ix)
         except Exception as e:
             with lock:
                 errors.append(str(e))
@@ -193,16 +199,18 @@ def search(queries, dub=False, emit=None):
         ids = prowlarr_indexers(key) or [None]
     except Exception:
         ids = [None]
-    threads = [threading.Thread(target=run, args=(q, ix), daemon=True)
-               for q in dict.fromkeys(queries) if q for ix in ids]
+    # a few sites per request (Prowlarr asks them in parallel), so a slow site only holds back its group
+    groups = [ids[i:i + 5] for i in range(0, len(ids), 5)] if ids != [None] else [None]
+    deadline = time.time() + 32
+    threads = [threading.Thread(target=run, args=(q, g), daemon=True)
+               for q in dict.fromkeys(queries) if q for g in groups]
     for t in threads:
         t.start()
-    deadline = time.time() + 30
     for t in threads:
         t.join(max(0.1, deadline - time.time()))
     with lock:
         res = sorted(out, key=lambda r: (not (dub and r["dub"]), -r["seeders"]))
-        return {"results": res[:200], "errors": len(errors), "error": errors[0][:200] if errors else ""}
+        return {"results": res[:300], "errors": len(errors), "error": errors[0][:200] if errors else ""}
 
 
 def grab(gid):

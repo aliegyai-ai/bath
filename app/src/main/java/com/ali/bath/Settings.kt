@@ -49,6 +49,13 @@ object Settings {
     fun arabicAudio(c: Context): Boolean = prefs(c).getBoolean("arabic_audio", true)
     fun setArabicAudio(c: Context, v: Boolean) = prefs(c).edit().putBoolean("arabic_audio", v).apply()
 
+    /** Torrents nobody shares (the server found nothing): hidden from search for good. */
+    fun dead(c: Context): Set<String> = prefs(c).getStringSet("dead_torrents", emptySet())!!
+    fun addDead(c: Context, key: String) {
+        val s = dead(c).toMutableSet(); s += key
+        prefs(c).edit().putStringSet("dead_torrents", if (s.size > 3000) s.drop(s.size - 3000).toSet() else s).apply()
+    }
+
     fun tgNotify(c: Context): Boolean = prefs(c).getBoolean("tg_notify", true)
     fun setTgNotify(c: Context, v: Boolean) = prefs(c).edit().putBoolean("tg_notify", v).apply()
 

@@ -488,7 +488,10 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
     val pick = tab.chosen
     val forFilm = tab.found.filter { pick == null || tab.showAll || Tmdb.matches(it.title, pick) }
     val hidden = tab.found.size - forFilm.size
-    val byQual = forFilm.filter { qual == null || it.quality == qual }
+    val deadSet = Settings.dead(context)
+    fun alive(h: ServerApi.SearchHit) = h.seeders != 0 && Browser.deadKey(h) !in deadSet
+    val deadCount = forFilm.count { !alive(it) }
+    val byQual = forFilm.filter { (qual == null || it.quality == qual) && (tab.showDead || alive(it)) }
     val dubMode = tab.dub || tab.queries != null
     fun dubbed(h: ServerApi.SearchHit) = h.dub || tab.arabic.containsKey(h.magnet) && tab.arabic[h.magnet] != false
     val nonDub = if (dubMode) byQual.count { !dubbed(it) } else 0
@@ -575,6 +578,11 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
             if (dubMode && nonDub > 0) item {
                 TextButton(onClick = { tab.showNonDub = !tab.showNonDub }) {
                     Text(if (tab.showNonDub) "خبّي اللي مش مدبلج" else "اعرض $nonDub نتيجة مش مدبلجة", color = Accent, fontSize = 13.sp)
+                }
+            }
+            if (deadCount > 0 && tab.engine == "ok") item {
+                TextButton(onClick = { tab.showDead = !tab.showDead }) {
+                    Text(if (tab.showDead) "خبّي النتايج الميتة" else "اعرض $deadCount نتيجة ميتة (محدش بيشاركها)", color = Muted, fontSize = 12.sp)
                 }
             }
             if (!dubMode && tab.engine == "ok" && shown.isEmpty()) item {
@@ -724,8 +732,11 @@ private fun EngineCard(h: ServerApi.SearchHit, saver: Boolean, arabic: Any?) {
             if (h.size > 0) Tag(formatSize(h.size), Ivory)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("● ${h.seeders}", color = if (h.seeders > 0) good else Danger, fontSize = 13.sp)
-            Text(" مصدر", color = Muted, fontSize = 12.sp)
+            if (h.seeders < 0) Text("● محركك", color = good, fontSize = 13.sp)
+            else {
+                Text("● ${h.seeders}", color = if (h.seeders > 0) good else Danger, fontSize = 13.sp)
+                Text(" مصدر", color = Muted, fontSize = 12.sp)
+            }
             Spacer(Modifier.width(10.dp))
             Text(h.site + (if (h.date.isNotBlank()) " • ${h.date}" else ""), color = Muted, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

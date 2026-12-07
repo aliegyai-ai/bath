@@ -365,7 +365,14 @@ fun App(
             if (hash == null) { toast("السيرفر مش متاح — شغال من الموبايل"); openLocal(input); return@launch }
             screen = Screen.Loading("السيرفر بيجيب بيانات التورنت…")
             val st = ServerApi.waitForFiles(hash)
-            if (st == null) { screen = Screen.Failed("السيرفر ملقاش بيانات التورنت. ممكن مفيش ناس بتشاركه دلوقتي."); return@launch }
+            if (st == null) {
+                val next = Browser.deadAndNext(input)
+                if (next != null) {
+                    screen = Screen.Loading("النسخة دي مفيهاش حد بيشاركها — بجرّب نسخة تانية:\n${next.title}")
+                    Browser.use(next, play = true, auto = true)
+                } else screen = Screen.Failed("السيرفر ملقاش بيانات التورنت. ممكن مفيش ناس بتشاركه دلوقتي — وملقيتش نسخة تانية شغالة.")
+                return@launch
+            }
             val videos = videosOf(st.files)
             val versions = serverVersions(hash, videos)
             val pref = Settings.qualityPref(context)

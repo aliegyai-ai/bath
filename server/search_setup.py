@@ -2,8 +2,11 @@
 Sets up Prowlarr for «بث»: FlareSolverr (for Cloudflare sites) + public torrent sites, keeping only
 the ones that answer. Run by setup-search.sh; safe to run again (adds what's missing).
 
-Usage: python3 search_setup.py <api-key>
+Usage: python3 search_setup.py <api-key> [--all] [--bitmagnet]
+  --all        every public torrent site Prowlarr knows (kept only if it answers)
+  --bitmagnet  add your own DHT index (bitmagnet) as a site
 """
+import concurrent.futures
 import json
 import sys
 import time
@@ -12,6 +15,8 @@ import urllib.request
 
 API = "http://127.0.0.1:9696/api/v1"
 KEY = sys.argv[1]
+ALL = "--all" in sys.argv
+BITMAGNET = "--bitmagnet" in sys.argv
 
 # Well-known public sites (matched against Prowlarr's definition names). Arabic sites are added too.
 WANTED = [
@@ -85,19 +90,37 @@ def main():
         lang = (s.get("language") or "").lower()
         if dn in have:
             continue
-        if any(w == dn or dn.startswith(w) for w in WANTED) or lang.startswith("ar"):
+        if ALL or any(w == dn or dn.startswith(w) for w in WANTED) or lang.startswith("ar"):
             chosen.append(s)
+    print(f"هجرّب {len(chosen)} موقع جديد…", flush=True)
 
     ok, bad = [], []
-    for s in chosen:
+
+    def add(s):
         s.update(enable=True, appProfileId=1, priority=25, tags=[])
         name = s.get("name") or s.get("definitionName")
         st, _ = call("POST", "/indexer", s, timeout=60)
         if st not in (200, 201):
             s["tags"] = [tag["id"]]          # maybe behind Cloudflare
-            st, _ = call("POST", "/indexer", s, timeout=90)
+            st, _ = call("POST", "/indexer", s, timeout=100)
         (ok if st in (200, 201) else bad).append(name)
         print(("✓ " if st in (200, 201) else "✗ ") + name, flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        list(pool.map(add, chosen))
+
+    if BITMAGNET and "bitmagnet" not in {(i.get("name") or "").lower() for i in existing or []}:
+        g = next((s for s in schemas or [] if (s.get("definitionName") or "").lower() in ("torznab", "generic-torznab")
+                  or s.get("implementation") == "Torznab"), None)
+        if g:
+            g.update(name="bitmagnet", enable=True, appProfileId=1, priority=1, tags=[])
+            for f in g.get("fields", []):
+                if f["name"] == "baseUrl":
+                    f["value"] = "http://bath-bitmagnet:3333/torznab"
+                if f["name"] == "apiPath":
+                    f["value"] = "/api"
+            st, body = call("POST", "/indexer?forceSave=true", g, timeout=60)
+            print("bitmagnet (محركك):", "✓" if st in (200, 201) else f"✗ ({st}) {str(body)[:200]}", flush=True)
 
     _, now = call("GET", "/indexer")
     print(f"\nمواقع شغالة دلوقتي: {len(now or [])}")
