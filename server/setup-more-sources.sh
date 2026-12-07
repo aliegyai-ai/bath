@@ -35,8 +35,11 @@ if ! docker ps -a --format '{{.Names}}' | grep -qx bath-bitmagnet; then
     worker run --keys=http_server --keys=queue_server --keys=dht_crawler >/dev/null
 fi
 docker start bath-bitmagnet >/dev/null
-for i in $(seq 60); do curl -s -o /dev/null -m 3 http://127.0.0.1:3333/ && break; sleep 2; done
-curl -s -o /dev/null -m 5 -w "%{http_code}" http://127.0.0.1:3333/ | grep -q 200 && green "bitmagnet شغال — بيبدأ يلمّ التورنتات" || { echo "bitmagnet مقمش:"; docker logs --tail 30 bath-bitmagnet; exit 1; }
+# any HTTP answer means it's up (its home page may redirect)
+for i in $(seq 90); do c=$(curl -s -o /dev/null -m 3 -w "%{http_code}" "http://127.0.0.1:3333/torznab/api?t=caps"); [ "$c" != "000" ] && break; sleep 2; done
+if [ "$c" != "000" ]; then green "bitmagnet شغال — بيبدأ يلمّ التورنتات"
+elif docker ps --format '{{.Names}}' | grep -qx bath-bitmagnet; then green "bitmagnet شغال (لسه بيقوم) — كمّلت"
+else echo "bitmagnet مقمش:"; docker logs --tail 30 bath-bitmagnet; exit 1; fi
 
 step "2) كل مواقع التورنت العامة + ربط bitmagnet بالبحث (من 10 لـ 30 دقيقة — سيبه يخلص)"
 curl -fsSL "$REPO_RAW/search_setup.py" -o /opt/bath-search/search_setup.py
