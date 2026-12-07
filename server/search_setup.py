@@ -35,6 +35,8 @@ def call(method, path, body=None, timeout=90):
             return e.code, json.loads(e.read() or b"null")
         except Exception:
             return e.code, None
+    except Exception:            # timeout / connection: treat as "didn't work" and go on
+        return 0, None
 
 
 def wait_ready():
@@ -90,10 +92,10 @@ def main():
     for s in chosen:
         s.update(enable=True, appProfileId=1, priority=25, tags=[])
         name = s.get("name") or s.get("definitionName")
-        st, _ = call("POST", "/indexer", s, timeout=120)
+        st, _ = call("POST", "/indexer", s, timeout=60)
         if st not in (200, 201):
             s["tags"] = [tag["id"]]          # maybe behind Cloudflare
-            st, _ = call("POST", "/indexer", s, timeout=150)
+            st, _ = call("POST", "/indexer", s, timeout=90)
         (ok if st in (200, 201) else bad).append(name)
         print(("✓ " if st in (200, 201) else "✗ ") + name, flush=True)
 
