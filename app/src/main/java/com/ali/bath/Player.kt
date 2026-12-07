@@ -200,6 +200,8 @@ fun PlayerScreen(
     // «توفير الباقة»: the server shrinks the video; the stream starts at [txBase] ms.
     var profile by remember { mutableStateOf(if (shrinkable) Settings.saverProfile(context) else "orig") }
     var saverOk by remember { mutableStateOf(true) }
+    /** A web/Telegram video that won't play one way gets one more try the other way (server ⇄ direct). */
+    var fellBack by remember { mutableStateOf(false) }
     /** Read at call time (also from long-running loops), never a stale copy. */
     fun isTx() = shrinkable && profile != "orig" && saverOk
     val tx = isTx()
@@ -480,6 +482,12 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (web != null && !fellBack && Settings.serverOn(context) && saverOk) {
+                    fellBack = true
+                    if (isTx()) { profile = "orig"; message = "التوفير مش نافع مع الفيديو ده — بجرّب الأصلية" }
+                    else { profile = Settings.saverProfile(context).takeIf { it != "orig" } ?: "480"; message = "الفيديو مش راضي يشتغل مباشر — بجرّب من خلال السيرفر…" }
+                    return
+                }
                 onError("الفيديو مش راضي يشتغل (${error.errorCodeName}). ممكن نوع الملف مش مدعوم.")
             }
         }
