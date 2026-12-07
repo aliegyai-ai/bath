@@ -46,6 +46,9 @@ data class Hit(
  * One open tab. A web page (with its own back history inside the WebView), the merged
  * results of a search ([query] != null), or a start page (empty url).
  */
+/** A watch page found on the web. */
+data class WebHit(val title: String, val url: String, val host: String)
+
 class BrowseTab(
     title: String, val site: Site?, startUrl: String, val query: String? = null,
     /** «مدبلج عربي» search, and ready-made searches (several queries at once) from the home chips. */
@@ -68,6 +71,10 @@ class BrowseTab(
     val tgChannels = mutableStateListOf<TgChannel>()
     var tgState by mutableStateOf("")
     var tgMore by mutableStateOf(false)
+    /** «🌐 من النت»: watch pages found on Google (or DuckDuckGo). "" · "…" · "ok" */
+    val web = mutableStateListOf<WebHit>()
+    var webState by mutableStateOf("")
+    var webMore by mutableStateOf(false)
     /** «مدبلج» mode hides what isn't dubbed; this shows it anyway. */
     var showNonDub by mutableStateOf(false)
     /** Arabic audio found inside a result (server checked): magnet → true/false/null(checking). */
@@ -287,6 +294,8 @@ object Browser {
             val r = ArchiveOrg.search(aq.distinct(), arabicOnly = tab.dub || tab.queries != null)
             tab.archive.clear(); tab.archive.addAll(r)
         }
+        // Watch pages on the web, alongside.
+        runWebSearch(tab, listOfNotNull(p?.title?.ifBlank { null }, if (p == null) Tmdb.normalizeDigits(q) else null, p?.english).first())
         // Telegram (the server's backup account), alongside.
         tab.tg.clear(); tab.tgChannels.clear(); tab.tgMore = false
         if (Settings.serverOn(ctx)) {
@@ -595,6 +604,68 @@ object Browser {
             message = null
             onPlayWeb(url, emptyMap(), h.title)
         }
+    }
+
+    // ───────────────────────── «🌐 من النت» ─────────────────────────
+
+    private val WEB_JS = "(function(){var o=[];document.querySelectorAll('a h3, a.result__a').forEach(function(e){" +
+        "var a=e.closest('a')||e;var t=(e.innerText||'').trim();if(t&&a.href)o.push({t:t,u:a.href})});return JSON.stringify(o)})()"
+
+    /** Not watch pages: shops, info sites, socials, paid services (DRM), YouTube (has its own place). */
+    private val NOT_WATCH = Regex("""(^|\.)(google|youtube|youtu|justwatch|imdb|wikipedia|facebook|instagram|twitter|x|tiktok|elcinema|netflix|disneyplus|disney|apple|amazon|primevideo|osn|shahid|watchit|yango|pinterest|reddit|quora|duckduckgo|bing|rottentomatoes|letterboxd|themoviedb|fandom)\.""", RegexOption.IGNORE_CASE)
+
+    private fun realUrl(u: String): String {
+        val uri = Uri.parse(u)
+        return uri.getQueryParameter("uddg") ?: (if (uri.host?.contains("google.") == true && uri.path == "/url") uri.getQueryParameter("q") ?: uri.getQueryParameter("url") else null) ?: u
+    }
+
+    /** Searches the web for watch pages (in a hidden page: Google refuses searches from servers). */
+    @SuppressLint("SetJavaScriptEnabled")
+    fun runWebSearch(tab: BrowseTab, name: String, engine: Int = 0) {
+        val ctx = app ?: return
+        if (engine == 0) { tab.web.clear(); tab.webState = "…" }
+        val q = "$name ${if (tab.dub || tab.queries != null) "مدبلج " else ""}مشاهدة اون لاين"
+        val url = if (engine == 0) "https://www.google.com/search?hl=ar&gl=eg&num=20&q=${Uri.encode(q)}"
+            else "https://html.duckduckgo.com/html/?kl=xa-ar&q=${Uri.encode(q)}"
+        val wv = WebView(ctx)
+        wv.settings.javaScriptEnabled = true
+        wv.settings.domStorageEnabled = true
+        var done = false
+        fun finish(raw: String?) {
+            if (done) return
+            done = true
+            wv.stopLoading(); wv.destroy()
+            val json = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull()
+            val a = runCatching { JSONArray(json) }.getOrNull()
+            val seen = tab.web.map { it.url }.toHashSet()
+            val hosts = HashMap<String, Int>()
+            for (i in 0 until (a?.length() ?: 0)) {
+                val o = a!!.optJSONObject(i) ?: continue
+                val u = realUrl(o.optString("u"))
+                val host = Uri.parse(u).host?.removePrefix("www.") ?: continue
+                if (!u.startsWith("http") || NOT_WATCH.containsMatchIn(host) || !seen.add(u)) continue
+                if ((hosts[host] ?: 0) >= 2) continue           // a couple per site
+                hosts[host] = (hosts[host] ?: 0) + 1
+                tab.web += WebHit(o.optString("t").replace(Regex("\\s+"), " ").trim().take(120), u, host)
+            }
+            if (tab.web.isEmpty() && engine == 0) runWebSearch(tab, name, 1)     // Google said no (consent/captcha) → DuckDuckGo
+            else tab.webState = "ok"
+        }
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                if (isAd(request.url.host)) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                request.url.scheme != "http" && request.url.scheme != "https"
+            override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                if (BrowserSaver.trusts(error)) handler.proceed() else handler.cancel()
+            }
+            override fun onPageFinished(view: WebView, url: String) {
+                main.postDelayed({ if (!done) view.evaluateJavascript(WEB_JS) { r -> if (r != null && r.length > 8) finish(r) } }, 1200)
+            }
+        }
+        main.postDelayed({ if (!done) wv.evaluateJavascript(WEB_JS) { finish(it) } }, 15_000)
+        main.postDelayed({ if (!done) finish(null) }, 18_000)
+        wv.loadUrl(url)
     }
 
     // ───────────────────────── Merged search ─────────────────────────

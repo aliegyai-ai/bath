@@ -48,7 +48,11 @@ data class TgHit(
 data class TgLink(val link: String, val msg: Int, val text: String)
 data class TgRecent(val hits: List<TgHit>, val links: List<TgLink>, val scanned: Int)
 
-data class TgChannel(val c: String, val title: String, val user: String, val members: Int, val joined: Boolean, val dub: Boolean)
+data class TgChannel(
+    val c: String, val title: String, val user: String, val members: Int, val joined: Boolean, val dub: Boolean,
+    /** A private one-film channel joined just to watch (cleaned up from «قنواتي»). */
+    val auto: Boolean = false,
+)
 
 /** Telegram through the server (bath-tx → bath-tg). */
 object TgApi {
@@ -78,7 +82,7 @@ object TgApi {
 
     private fun channels(a: JSONArray?) = (0 until (a?.length() ?: 0)).map { i ->
         val x = a!!.getJSONObject(i)
-        TgChannel(x.optString("c"), x.optString("title"), x.optString("user"), x.optInt("members"), x.optBoolean("joined", true), x.optBoolean("dub"))
+        TgChannel(x.optString("c"), x.optString("title"), x.optString("user"), x.optInt("members"), x.optBoolean("joined", true), x.optBoolean("dub"), x.optBoolean("auto"))
     }
 
     fun fileUrl(h: TgHit) = "${ServerApi.txBase}/tg/file?c=${h.c}&m=${h.m}"
@@ -108,9 +112,13 @@ object TgApi {
     /** A t.me link → the video in it (Left) or the channel (Right). */
     suspend fun fromLink(link: String): Any? = withContext(Dispatchers.IO) {
         val o = get("/link?link=${enc(link)}", 30_000)
+        if (o.optBoolean("pending")) return@withContext "القناة دي خاصة ومحتاجة موافقة صاحبها — طلب الانضمام اتبعت، جرّب تاني بعد شوية"
         o.optJSONObject("hit")?.let { hits(JSONArray().put(it)).first() }
             ?: o.optJSONObject("channel")?.let { channels(JSONArray().put(it)).first() }
     }
+
+    /** Leaves the private film channels joined just to watch. Returns how many. */
+    suspend fun cleanup(): Int = withContext(Dispatchers.IO) { get("/cleanup", 120_000).optInt("left") }
     suspend fun chats(): List<TgChannel> = withContext(Dispatchers.IO) { channels(get("/chats", 30_000).optJSONArray("chats")) }
     suspend fun join(link: String): String = withContext(Dispatchers.IO) { get("/join?link=${enc(link)}", 30_000).optString("title") }
     suspend fun leave(c: String) = withContext(Dispatchers.IO) { get("/leave?c=$c") }
@@ -249,11 +257,12 @@ fun TgDialog() {
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Card).clickable {
                                     scope.launch {
-                                        note = "بيفتح الرابط…"
+                                        note = if (l.link.contains("/+") || l.link.contains("joinchat")) "قناة خاصة — بيدخلها ويفتح الفيلم…" else "بيفتح الرابط…"
                                         when (val r = runCatching { TgApi.fromLink(l.link) }.getOrElse { note = it.message; null }) {
                                             is TgHit -> { note = null; Browser.playTelegram(r) }
                                             is TgChannel -> { note = null; Browser.tgChannel = r }
-                                            else -> if (note == "بيفتح الرابط…") note = "الرابط ده مفيهوش فيديو"
+                                            is String -> note = r
+                                            else -> if (note?.endsWith("…") == true) note = "الرابط ده مفيهوش فيديو"
                                         }
                                     }
                                 }.padding(12.dp),
@@ -286,6 +295,18 @@ fun TgDialog() {
                             colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Bg),
                         ) { Text("ضيف") }
                     }
+                    val autos = chats.count { it.auto }
+                    if (autos > 0) OutlinedButton(
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                note = runCatching { "✓ خرجت من ${TgApi.cleanup()} قناة فيلم" }.getOrElse { it.message }
+                                busy = false; reload()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("🧹 امسح قنوات الأفلام اللي اتفرجت عليها ($autos)", color = Ivory) }
                     if (chats.isEmpty()) Text("لسه مفيش قنوات. ضيف قنوات كرتون وأفلام مدبلجة، أو دوّر في البحث وافتح القناة واعمل «انضم».", color = Muted, fontSize = 13.sp)
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(chats, key = { it.c }) { c ->
@@ -293,7 +314,7 @@ fun TgDialog() {
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Card).clickable { Browser.tgChannel = c }.padding(start = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text((if (c.dub) "🎙️ " else "") + c.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text((if (c.auto) "🎬 " else if (c.dub) "🎙️ " else "") + c.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 IconButton(onClick = {
                                     scope.launch { runCatching { TgApi.leave(c.c) }; chats.remove(c) }
                                 }) { Icon(Icons.Rounded.Delete, "خروج من القناة", tint = Muted) }

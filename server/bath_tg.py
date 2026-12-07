@@ -232,8 +232,63 @@ async def recent(req):
     return j({"title": chat_title(entity), "hits": hits, "links": links, "scanned": scanned, "media": media})
 
 
+INVITE = re.compile(r"(?:t\.me|telegram\.me)/(?:joinchat/|\+)([\w-]+)", re.I)
+AUTO = os.path.join(DIR, "auto.json")   # private one-film channels joined just to watch → cleaned up later
+
+
+def auto_list():
+    try:
+        with open(AUTO) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def auto_save(d):
+    with open(AUTO, "w") as f:
+        json.dump(d, f)
+
+
+def channel_json(ent):
+    return {"c": str(utils.get_peer_id(ent)), "title": chat_title(ent), "user": getattr(ent, "username", None) or "",
+            "members": getattr(ent, "participants_count", 0) or 0, "joined": True,
+            "dub": bool(DUB.search(chat_title(ent))), "auto": str(utils.get_peer_id(ent)) in auto_list()}
+
+
+async def open_invite(code):
+    """A private channel's invite: peek in if allowed, otherwise join it (remembered as «auto»).
+    Returns the chat, or a dict with "pending" when the owner has to approve."""
+    info = await client(functions.messages.CheckChatInviteRequest(code))
+    if isinstance(info, (types.ChatInviteAlready, types.ChatInvitePeek)):
+        return info.chat
+    try:
+        r = await client(functions.messages.ImportChatInviteRequest(code))
+    except RPCError as e:
+        name = type(e).__name__
+        if name == "InviteRequestSentError":
+            return {"pending": True, "title": getattr(info, "title", "")}
+        if name == "UserAlreadyParticipantError":
+            return (await client(functions.messages.CheckChatInviteRequest(code))).chat
+        raise
+    ch = r.chats[0]
+    d = auto_list()
+    d[str(utils.get_peer_id(ch))] = int(time.time())
+    auto_save(d)
+    return ch
+
+
 async def from_link(req):
-    """t.me/<channel>/<msg> → that video (to play it), or the channel itself."""
+    """t.me/<channel>/<msg> → that video (to play it), or the channel itself.
+    Private invites (t.me/+…): enter the channel; if it holds a single film, that film."""
+    inv = INVITE.search(req.query.get("link", ""))
+    if inv:
+        ch = await open_invite(inv.group(1))
+        if isinstance(ch, dict):
+            return j(ch)
+        vids = await videos_in(ch, None, 10)
+        if len(vids) == 1:
+            return j({"hit": hit(vids[0], ch)})
+        return j({"channel": channel_json(ch)})
     m = LINK.search(req.query.get("link", ""))
     if not m:
         return j({"error": "مش رابط تليجرام"}, 400)
@@ -244,17 +299,33 @@ async def from_link(req):
         if msg and msg.document and is_video(msg):
             remember(msg)
             return j({"hit": hit(msg, ent)})
-    return j({"channel": {"c": str(utils.get_peer_id(ent)), "title": chat_title(ent), "user": getattr(ent, "username", None) or "",
-                          "members": getattr(ent, "participants_count", 0) or 0, "joined": not getattr(ent, "left", True),
-                          "dub": bool(DUB.search(chat_title(ent)))}})
+    c = channel_json(ent)
+    c["joined"] = not getattr(ent, "left", True)
+    return j({"channel": c})
+
+
+async def cleanup(req):
+    """Leaves every private film channel that was joined just to watch."""
+    d = auto_list()
+    left = 0
+    for cid in list(d):
+        try:
+            await client.delete_dialog(await client.get_entity(int(cid)))
+            left += 1
+        except Exception as e:
+            print("cleanup:", cid, e, file=sys.stderr)
+        d.pop(cid, None)
+        await asyncio.sleep(1)
+    auto_save(d)
+    return j({"ok": True, "left": left})
 
 
 async def chats(req):
-    out = []
+    out, auto = [], auto_list()
     async for d in client.iter_dialogs(limit=300):
         if d.is_channel or d.is_group:
             out.append({"c": str(d.id), "title": d.name, "user": getattr(d.entity, "username", None) or "",
-                        "dub": bool(DUB.search(d.name or ""))})
+                        "dub": bool(DUB.search(d.name or "")), "auto": str(d.id) in auto})
     return j({"chats": out})
 
 
@@ -266,6 +337,8 @@ async def join(req):
             r = await client(functions.messages.ImportChatInviteRequest(m.group(1)))
             ch = r.chats[0]
         except RPCError as e:
+            if type(e).__name__ == "InviteRequestSentError":
+                return j({"ok": True, "title": "طلب الانضمام اتبعت — استنى موافقة صاحب القناة", "c": ""})
             if type(e).__name__ != "UserAlreadyParticipantError":
                 raise
             info = await client(functions.messages.CheckChatInviteRequest(m.group(1)))
@@ -361,7 +434,7 @@ async def main():
     print("telegram:", "logged in" if await client.is_user_authorized() else "NOT logged in (run tg_login.py)", flush=True)
     app = web.Application(middlewares=[guard])
     app.add_routes([
-        web.get("/status", status), web.get("/search", search), web.get("/recent", recent), web.get("/link", from_link),
+        web.get("/status", status), web.get("/search", search), web.get("/recent", recent), web.get("/link", from_link), web.get("/cleanup", cleanup),
         web.get("/chats", chats), web.get("/join", join), web.get("/leave", leave),
         web.get("/file", file), web.get("/thumb", thumb),
     ])

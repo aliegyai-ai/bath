@@ -654,6 +654,30 @@ private fun ResultsPane(tab: BrowseTab, modifier: Modifier) {
 @kotlin.OptIn(ExperimentalFoundationApi::class)
 private fun androidx.compose.foundation.lazy.LazyListScope.extraSections(tab: BrowseTab) {
     if (tab.tgState == "…" || tab.tgState == "ok") item { TgResults(tab) }
+    if (tab.webState == "…" || tab.web.isNotEmpty()) item {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SectionTitle("🌐 من النت", Modifier.weight(1f))
+                if (tab.webState == "…") CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Accent)
+            }
+            if (tab.web.isNotEmpty()) Text("افتح الصفحة وشغّل الفيلم — هيظهرلك «▶ شغّل في بث»", color = Muted, fontSize = 12.sp)
+            tab.web.take(if (tab.webMore) 30 else 6).forEach { w ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card).border(1.dp, Line, RoundedCornerShape(14.dp))
+                        .clickable { Browser.open(w.url, null, w.title) }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(w.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                        Text(w.host, color = Muted, fontSize = 12.sp, maxLines = 1)
+                    }
+                    Icon(Icons.Rounded.OpenInBrowser, "افتح", tint = Accent)
+                }
+            }
+            if (!tab.webMore && tab.web.size > 6) TextButton(onClick = { tab.webMore = true }) { Text("اعرض الـ ${tab.web.size} صفحة", color = Accent, fontSize = 13.sp) }
+        }
+    }
     if (tab.archive.isNotEmpty()) {
         item { SectionTitle("📼 من أرشيف الإنترنت") }
         items(tab.archive, key = { "a" + it.id }) { h ->
