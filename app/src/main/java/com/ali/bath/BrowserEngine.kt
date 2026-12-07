@@ -439,6 +439,9 @@ object Browser {
         }
     }
 
+    /** Their result links bounce through them to the site: always allowed. */
+    private val SEARCH_ENGINES = Regex("""(^|\.)(google|bing|duckduckgo|yandex|yahoo)\.""")
+
     /** The tab's WebView, made once and kept (survives leaving the browser screen). */
     @SuppressLint("SetJavaScriptEnabled")
     fun webViewFor(ctx: Context, tab: BrowseTab): WebView {
@@ -455,7 +458,12 @@ object Browser {
             settings.mediaPlaybackRequiresUserGesture = true
             if (Settings.desktopMode(ctx)) settings.userAgentString = DESKTOP_UA
             setBackgroundColor(android.graphics.Color.parseColor("#2A0C11"))
-            val home = rootDomain(Uri.parse(tab.site?.home ?: tab.url).host)
+            // The site you're on (follows you when you go to another site yourself).
+            var home = rootDomain(Uri.parse(tab.site?.home ?: tab.url).host)
+            var onSearch = SEARCH_ENGINES.containsMatchIn(Uri.parse(tab.url).host.orEmpty())
+            // Some sites (Google's results) open links from script, so the tap isn't marked as one: remember taps.
+            var lastTap = 0L
+            setOnTouchListener { _, e -> if (e.action == android.view.MotionEvent.ACTION_UP) lastTap = System.currentTimeMillis(); false }
 
             webChromeClient = object : WebChromeClient() {
                 override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
@@ -483,7 +491,8 @@ object Browser {
                         u.scheme != "http" && u.scheme != "https" -> true          // intent://, market:// …
                         isAd(u.host) -> true
                         // «خليك في الموقع»: no automatic redirects to other sites.
-                        Settings.stayOnSite(ctx) && !request.hasGesture() && rootDomain(u.host) != home && request.isForMainFrame -> {
+                        Settings.stayOnSite(ctx) && !request.hasGesture() && request.isForMainFrame && rootDomain(u.host) != home &&
+                            System.currentTimeMillis() - lastTap > 4_000 && !onSearch -> {
                             message = "منعت تحويل لموقع تاني"; true
                         }
                         else -> false
@@ -507,6 +516,8 @@ object Browser {
 
                 override fun onPageFinished(view: WebView, url: String) {
                     tab.loading = false; tab.url = url
+                    rootDomain(Uri.parse(url).host).takeIf { it.isNotBlank() }?.let { home = it }
+                    onSearch = SEARCH_ENGINES.containsMatchIn(Uri.parse(url).host.orEmpty())
                     (view.parent as? androidx.swiperefreshlayout.widget.SwipeRefreshLayout)?.isRefreshing = false
                     addHistory(view.title.orEmpty(), url)
                     save()
