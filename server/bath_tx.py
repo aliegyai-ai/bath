@@ -600,11 +600,59 @@ def prep_delete(jid):
             pass
 
 
-# ───────────────────────── 📺 live TV (iptv-org: free, public streams) ─────────────────────────
+# ───────────────────────── 📺 live TV: free, legal sources only ─────────────────────────
+# iptv-org (public streams) + Free-TV (curated) + Pluto TV (free, ad-supported) + official YouTube lives.
+import re as _re
 LIVE_FILE = os.environ.get("BATH_LIVE_FILE", "/opt/bath-tx/live.json")
+LOGO_DIR = os.environ.get("BATH_LOGO_DIR", "/opt/bath-tx/logos")
+YTDLP = shutil.which("yt-dlp") or "/usr/local/bin/yt-dlp"
 LIVE_API = "https://iptv-org.github.io/api"
 ARAB = {"EG", "SA", "AE", "KW", "QA", "BH", "OM", "JO", "LB", "SY", "IQ", "PS", "MA", "DZ", "TN", "LY", "SD", "YE", "MR", "SO", "DJ", "KM"}
+COUNTRY_CC = {"egypt": "EG", "saudi arabia": "SA", "united arab emirates": "AE", "kuwait": "KW", "qatar": "QA", "bahrain": "BH",
+              "oman": "OM", "jordan": "JO", "lebanon": "LB", "syria": "SY", "iraq": "IQ", "palestine": "PS", "morocco": "MA",
+              "algeria": "DZ", "tunisia": "TN", "libya": "LY", "sudan": "SD", "yemen": "YE", "uk": "GB", "usa": "US",
+              "united states": "US", "france": "FR", "germany": "DE", "italy": "IT", "spain": "ES", "turkey": "TR", "japan": "JP"}
+ANIME_RE = _re.compile(r"anime|أنمي|انمي|naruto|boruto|one piece|pokémon|pokemon|yu-gi|sailor moon|dragon ?ball|inuyasha|crunchyroll|hidive|ani-?monsters|conan|كونان", _re.I)
+CARTOON_RE = _re.compile(r"cartoon|toon|كرتون|kids|أطفال|اطفال|nick|spacetoon|سبيستون|majid|ماجد|baraem|براعم|jeem|جيم|junior|babytv|baby ?tv|cbeebies|boomerang|teletubbies|paw patrol|smurf|tom and jerry|looney|garfield|mr\.? bean|animation", _re.I)
+SPORTS_RE = _re.compile(r"sport|رياض|kass|الكأس|ontime|أون تايم|football|soccer|كرة|fight|wwe|ufc|nba|nfl|nhl|mlb|golf|tennis|racing|motor|f1|olymp|red ?bull|stadium|fifa|uefa|bein|ssc|ad sports|dubai sports|abu dhabi sports", _re.I)
+QURAN_RE = _re.compile(r"quran|قرآن|القرآن|sunnah|السنة|makkah|مكة|madinah|المدينة|azhari|الأزهر|iqraa|اقرأ|resalah|الرسالة|majd|المجد", _re.I)
+IPTV_CAT = {"animation": "cartoon", "kids": "kids", "sports": "sports", "news": "news", "religious": "religious", "movies": "movies",
+            "series": "series", "documentary": "documentary", "music": "music", "entertainment": "entertainment", "general": "general",
+            "education": "education", "cooking": "cooking", "family": "kids", "comedy": "entertainment", "classic": "movies"}
+PLUTO_CAT = {"anime": "anime", "gaming + anime": "anime", "kids": "kids", "sports": "sports", "movies": "movies", "news + opinion": "news",
+             "local news": "news", "drama": "series", "comedy": "series", "classic tv": "series", "sci-fi": "series", "westerns": "movies",
+             "history + science": "documentary", "animals + nature": "documentary", "music videos": "music", "true crime": "documentary"}
+# Official YouTube live channels (checked daily; ones that aren't live are dropped).
+YT_LIVE = [
+    ("@aljazeera", "الجزيرة", "QA", ["news"]), ("@AlArabiya", "العربية", "AE", ["news"]), ("@skynewsarabia", "سكاي نيوز عربية", "AE", ["news"]),
+    ("@AsharqNews", "الشرق للأخبار", "SA", ["news"]), ("@AlHadath", "الحدث", "AE", ["news"]), ("@France24_ar", "فرانس 24 عربي", "FR", ["news"]),
+    ("@BBCArabic", "بي بي سي عربي", "GB", ["news"]), ("@dwarabic", "DW عربية", "DE", ["news"]), ("@AlQaheraNews", "القاهرة الإخبارية", "EG", ["news"]),
+    ("@SaudiQuranTv", "قناة القرآن الكريم (مكة)", "SA", ["religious"]), ("@SaudiSunnahTv", "قناة السنة النبوية (المدينة)", "SA", ["religious"]),
+    ("@SpacetoonArabic", "سبيستون", "AE", ["kids", "cartoon"]), ("@MajidTV", "ماجد", "AE", ["kids", "cartoon"]),
+    ("@KassChannel", "الكأس", "QA", ["sports"]), ("@ADSportsTV", "أبوظبي الرياضية", "AE", ["sports"]), ("@DubaiSportsTV", "دبي الرياضية", "AE", ["sports"]),
+]
+# Official YouTube channels for «ملخصات وأهداف» / free episodes (latest uploads).
+YT_VOD = {
+    "sports": [("@premierleague", "الدوري الإنجليزي"), ("@LaLiga", "الدوري الإسباني"), ("@SerieA", "الدوري الإيطالي"), ("@Bundesliga", "الدوري الألماني"),
+               ("@Ligue1", "الدوري الفرنسي"), ("@ChampionsLeague", "دوري الأبطال"), ("@FIFA", "FIFA"), ("@SPL", "دوري روشن"), ("@beINSPORTS", "beIN SPORTS")],
+    "anime": [("@MuseAsia", "Muse Asia"), ("@AniOneAsia", "Ani-One"), ("@SpacetoonArabic", "سبيستون")],
+}
 _live = {"items": [], "t": 0, "checking": False}
+_ytcache = {}
+_vodcache = {}
+
+
+def norm_ar(t):
+    t = (t or "").lower()
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي"), ("ـ", "")):
+        t = t.replace(a, b)
+    return _re.sub(r"[^\w]+", " ", t).strip()
+
+
+TRANSLIT = {"الجزيره": "jazeera", "العربيه": "arabiya", "سبيستون": "spacetoon", "ماجد": "majid", "براعم": "baraem", "جيم": "jeem",
+            "الكاس": "kass", "دبي": "dubai", "ابوظبي": "abu dhabi", "الشرق": "asharq", "قران": "quran", "القران": "quran", "كرتون": "cartoon",
+            "انمي": "anime", "ناروتو": "naruto", "بوكيمون": "pokemon", "رياضه": "sport", "اخبار": "news", "اطفال": "kids", "سكاي": "sky",
+            "نايل": "nile", "الحياه": "alhayat", "ام بي سي": "mbc", "روتانا": "rotana", "الكاس": "kass", "ون بيس": "one piece", "المحقق كونان": "conan"}
 
 
 def live_get(name):
@@ -613,8 +661,95 @@ def live_get(name):
         return json.loads(r.read())
 
 
+def http_text(url, timeout=60):
+    import urllib.request as ur
+    with ur.urlopen(ur.Request(url, headers={"User-Agent": BROWSER_UA}), timeout=timeout) as r:
+        return r.read().decode("utf-8", "ignore")
+
+
+def our_cats(name, cats):
+    out = {IPTV_CAT.get(c.lower(), PLUTO_CAT.get(c.lower(), "")) for c in cats} - {""}
+    if ANIME_RE.search(name):
+        out.add("anime")
+    if CARTOON_RE.search(name) or "kids" in out:
+        out.add("cartoon" if ("anime" not in out) else "anime")
+    if SPORTS_RE.search(name):
+        out.add("sports")
+    if QURAN_RE.search(name):
+        out.add("religious")
+    return sorted(out) or ["general"]
+
+
+def parse_m3u(text):
+    out, cur = [], None
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln.startswith("#EXTINF"):
+            attrs = dict(_re.findall(r'([\w-]+)="([^"]*)"', ln))
+            cur = {"name": ln.rsplit(",", 1)[-1].strip(), "group": attrs.get("group-title", ""), "logo": attrs.get("tvg-logo", "")}
+        elif ln.startswith("#EXTVLCOPT:http-referrer=") and cur is not None:
+            cur["ref"] = ln.split("=", 1)[1]
+        elif ln.startswith("#EXTVLCOPT:http-user-agent=") and cur is not None:
+            cur["ua"] = ln.split("=", 1)[1]
+        elif ln.startswith("http") and cur is not None:
+            cur["url"] = ln
+            out.append(cur)
+            cur = None
+    return out
+
+
+def live_sources():
+    """Every channel from every source: [{name, alt, country, cats, logo, url, ref, ua, src}]"""
+    raw = []
+    try:                                                     # iptv-org
+        chans = {c["id"]: c for c in live_get("channels")}
+        logos = {}
+        for lg in live_get("logos"):
+            logos.setdefault(lg.get("channel"), lg.get("url"))
+        for st in live_get("streams"):
+            c = chans.get(st.get("channel")) or {}
+            if c.get("is_nsfw") or c.get("closed") or not (st.get("url") or "").startswith("http"):
+                continue
+            name = c.get("name") or st.get("title") or ""
+            raw.append({"name": name, "alt": " ".join(c.get("alt_names") or []), "country": c.get("country") or "",
+                        "cats": our_cats(name + " " + " ".join(c.get("alt_names") or []), c.get("categories") or []),
+                        "logo": logos.get(c.get("id")) or "", "url": st["url"], "ref": st.get("referrer") or "",
+                        "ua": st.get("user_agent") or "", "src": "iptv-org"})
+    except Exception as e:
+        print("live iptv-org:", e, file=sys.stderr)
+    try:                                                     # Free-TV (hand-checked list)
+        for it in parse_m3u(http_text("https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8")):
+            g = it["group"].lower()
+            if "vod" in g or "xxx" in g or "adult" in g:
+                continue
+            cc = COUNTRY_CC.get(g, "")
+            raw.append({"name": it["name"], "alt": "", "country": cc, "cats": our_cats(it["name"] + " " + it["group"], [it["group"]]),
+                        "logo": it["logo"], "url": it["url"], "ref": it.get("ref", ""), "ua": it.get("ua", ""), "src": "free-tv"})
+    except Exception as e:
+        print("live free-tv:", e, file=sys.stderr)
+    try:                                                     # Pluto TV (the lineup for the server's country)
+        dev = hashlib.md5(b"bath-pluto").hexdigest()
+        for c in json.loads(http_text("https://api.pluto.tv/v2/channels.json")):
+            urls = (c.get("stitched") or {}).get("urls") or []
+            if not urls or not c.get("isStitched", True):
+                continue
+            u = urls[0]["url"].replace("deviceId=unknown", f"deviceId={dev}").replace("sid=&", f"sid={dev}&")
+            cat = (c.get("category") or "").lower()
+            if "test" in cat:
+                continue
+            raw.append({"name": c.get("name") or "", "alt": "", "country": "", "cats": our_cats(c.get("name", ""), [cat]),
+                        "logo": ((c.get("colorLogoPNG") or c.get("logo") or {}).get("path") or ""), "url": u, "ref": "", "ua": "", "src": "pluto"})
+    except Exception as e:
+        print("live pluto:", e, file=sys.stderr)
+    for h, name, cc, cats in YT_LIVE:                         # official YouTube lives
+        raw.append({"name": name, "alt": h, "country": cc, "cats": cats, "logo": "", "url": f"yt:{h}", "ref": "", "ua": "", "src": "youtube"})
+    return raw
+
+
 def live_alive(st):
-    """Does the stream answer with a playlist / video right now?"""
+    """Does the stream answer right now?"""
+    if st["url"].startswith("yt:"):
+        return bool(yt_resolve(st["url"]))
     import urllib.request as ur
     hdrs = {"User-Agent": st.get("ua") or BROWSER_UA}
     if st.get("ref"):
@@ -628,59 +763,90 @@ def live_alive(st):
         return False
 
 
+def yt_resolve(ref):
+    """yt:@handle (its live) or yt:https://youtube.com/watch?v=… → a playable URL (cached 1 h). Plays only via the server."""
+    got = _ytcache.get(ref)
+    if got and time.time() - got[1] < 3600:
+        return got[0]
+    target = ref[3:]
+    if target.startswith("@"):
+        target = f"https://www.youtube.com/{target}/live"
+    try:
+        out = subprocess.run([YTDLP, "-g", "--no-warnings", "--no-playlist", "-f",
+                              "best[height<=720][vcodec!=none][acodec!=none]/18/best", target],
+                             capture_output=True, text=True, timeout=60).stdout.strip().splitlines()
+    except Exception:
+        out = []
+    url = out[0] if out and out[0].startswith("http") else ""
+    _ytcache[ref] = (url, time.time())
+    return url
+
+
+def yt_vod(kind):
+    """Latest uploads of the official channels for [kind] (cached 1 h)."""
+    got = _vodcache.get(kind)
+    if got and time.time() - got[1] < 3600:
+        return got[0]
+    import concurrent.futures
+
+    def one(entry):
+        h, label = entry
+        try:
+            out = subprocess.run([YTDLP, "-J", "--flat-playlist", "--playlist-end", "10", "--no-warnings",
+                                  f"https://www.youtube.com/{h}/videos"], capture_output=True, text=True, timeout=90).stdout
+            d = json.loads(out or "{}")
+        except Exception:
+            return []
+        return [{"title": e.get("title") or "", "channel": label, "id": e.get("id"), "dur": int(e.get("duration") or 0),
+                 "url": f"yt:https://www.youtube.com/watch?v={e.get('id')}",
+                 "thumb": f"https://i.ytimg.com/vi/{e.get('id')}/mqdefault.jpg"} for e in d.get("entries") or [] if e.get("id")]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        rows = [x for lst in pool.map(one, YT_VOD.get(kind, [])) for x in lst]
+    _vodcache[kind] = (rows, time.time())
+    return rows
+
+
 def live_refresh():
-    """Downloads the channel list, joins it with its streams, then tries every stream (daily)."""
+    """Gathers every source, merges duplicates into one channel with several links, tries every link (daily)."""
     if _live["checking"]:
         return
     _live["checking"] = True
     try:
-        chans = {c["id"]: c for c in live_get("channels")}
-        logos = {}
-        try:
-            for lg in live_get("logos"):
-                logos.setdefault(lg.get("channel"), lg.get("url"))
-        except Exception:
-            pass
-        langs = {}
-        try:
-            for f in live_get("feeds"):
-                langs.setdefault(f.get("channel"), set()).update(f.get("languages") or [])
-        except Exception:
-            pass
-        items, seen = [], set()
-        for st in live_get("streams"):
-            url = st.get("url") or ""
-            if not url.startswith("http") or url in seen:
-                continue
-            c = chans.get(st.get("channel")) or {}
-            if c.get("is_nsfw") or c.get("closed"):
-                continue
-            seen.add(url)
-            name = c.get("name") or st.get("title") or "قناة"
-            items.append({
-                "id": hashlib.sha1(url.encode()).hexdigest()[:10],
-                "name": name,
-                "country": c.get("country") or "",
-                "cats": c.get("categories") or [],
-                "langs": sorted(langs.get(c.get("id"), set())),
-                "logo": logos.get(c.get("id")) or c.get("logo") or "",
-                "url": url, "ref": st.get("referrer") or "", "ua": st.get("user_agent") or "",
-                "q": st.get("quality") or "",
-            })
+        raw = live_sources()
+        chans = {}
+        for r in raw:
+            key = (norm_ar(r["name"]), r["country"])
+            c = chans.get(key)
+            if not c:
+                c = chans[key] = {"id": hashlib.sha1(f"{key}".encode()).hexdigest()[:10], "name": r["name"], "alt": r["alt"],
+                                  "country": r["country"], "cats": set(), "logo": r["logo"], "urls": [], "src": r["src"]}
+            c["cats"].update(r["cats"])
+            c["logo"] = c["logo"] or r["logo"]
+            if all(u["u"] != r["url"] for u in c["urls"]):
+                c["urls"].append({"u": r["url"], "r": r["ref"], "a": r["ua"]})
+        items = list(chans.values())
+        for c in items:
+            c["cats"] = sorted(c["cats"])
+            c["search"] = norm_ar(f"{c['name']} {c['alt']}")
         if not _live["items"]:
-            _live.update(items=items)      # first time: show them while they're being tried
-        # try them all, 48 at a time
+            _live.update(items=items)
         import concurrent.futures
+        flat = [(c, u) for c in items for u in c["urls"]]
         with concurrent.futures.ThreadPoolExecutor(48) as pool:
-            for it, ok in zip(items, pool.map(live_alive, items)):
-                it["ok"] = ok
-        alive = [i for i in items if i["ok"]]
+            oks = list(pool.map(lambda cu: live_alive({"url": cu[1]["u"], "ref": cu[1]["r"], "ua": cu[1]["a"]}), flat))
+        for (c, u), ok in zip(flat, oks):
+            u["ok"] = ok
+        alive = []
+        for c in items:
+            c["urls"] = [{k: v for k, v in u.items() if k != "ok"} for u in c["urls"] if u.get("ok")]
+            if c["urls"]:
+                alive.append(c)
         tmp = LIVE_FILE + ".tmp"
         with open(tmp, "w") as f:
             json.dump({"t": int(time.time()), "items": alive}, f, ensure_ascii=False)
         os.replace(tmp, LIVE_FILE)
         _live.update(items=alive, t=time.time())
-        print(f"live: {len(alive)} of {len(items)} streams work", flush=True)
+        print(f"live: {len(alive)} of {len(items)} channels work", flush=True)
     except Exception as e:
         print("live refresh:", e, file=sys.stderr, flush=True)
     finally:
@@ -691,36 +857,85 @@ def live_worker():
     try:
         with open(LIVE_FILE) as f:
             d = json.load(f)
-        _live.update(items=d["items"], t=d["t"])
+        if d["items"] and "urls" in d["items"][0]:
+            _live.update(items=d["items"], t=d["t"])
     except Exception:
         pass
     while True:
         if time.time() - _live["t"] > 20 * 3600:
+            if os.path.exists(YTDLP):
+                subprocess.run([YTDLP, "-U"], capture_output=True, timeout=120)
             live_refresh()
         time.sleep(1800)
 
 
+def live_card(c):
+    return {"id": c["id"], "name": c["name"], "country": c["country"], "cats": c["cats"], "logo": c["logo"], "urls": c["urls"][:4], "src": c["src"]}
+
+
+def live_match(c, country, cat, words):
+    if country == "arab":
+        if c["country"] not in ARAB:
+            return False
+    elif country == "world":
+        pass
+    elif country and c["country"] != country:
+        return False
+    if cat and cat not in c["cats"]:
+        return False
+    return all(w in c["search"] for w in words)
+
+
 def live_list(q):
     items = _live["items"]
-    country, cat, text = q.get("country", ""), q.get("cat", ""), q.get("q", "").strip().lower()
-    out = []
-    for it in items:
-        if country == "arab":
-            if it["country"] not in ARAB and "ara" not in it["langs"]:
-                continue
-        elif country and it["country"] != country:
-            continue
-        if cat and cat not in it["cats"]:
-            continue
-        if text and text not in it["name"].lower():
-            continue
-        out.append({k: it[k] for k in ("id", "name", "country", "cats", "logo", "url", "ref", "ua", "q")})
-    out.sort(key=lambda x: (x["country"] not in ARAB, x["name"].lower()))
+    text = norm_ar(q.get("q", ""))
+    words = [TRANSLIT.get(w, w) for w in ([text] if text in TRANSLIT else text.split())] if text else []
+    out = [c for c in items if live_match(c, q.get("country", ""), q.get("cat", ""), words)]
+    out.sort(key=lambda c: (c["country"] not in ARAB, c["src"] == "pluto", c["name"].lower()))
     countries = {}
-    for it in items:
-        countries[it["country"]] = countries.get(it["country"], 0) + 1
-    return {"items": out[:int(q.get("limit", "400"))], "total": len(out), "all": len(items),
+    for c in items:
+        countries[c["country"]] = countries.get(c["country"], 0) + 1
+    return {"items": [live_card(c) for c in out[:int(q.get("limit", "500"))]], "total": len(out), "all": len(items),
             "updated": int(_live["t"]), "checking": _live["checking"], "countries": countries}
+
+
+def live_home():
+    """Rows for the live screen: what matters most first."""
+    items = _live["items"]
+    def row(title, cat, country="", key=""):
+        got = [c for c in items if live_match(c, country, cat, [])]
+        got.sort(key=lambda c: (c["country"] not in ARAB, c["src"] == "pluto", c["name"].lower()))
+        return {"title": title, "cat": cat, "country": country, "key": key or f"{country}:{cat}", "items": [live_card(c) for c in got[:40]], "total": len(got)}
+    rows = [row("🎌 أنمي", "anime", "world"), row("🧸 كرتون عربي", "cartoon", "arab"), row("🧸 كرتون وأطفال من العالم", "cartoon", "world"),
+            row("⚽ رياضة عربي", "sports", "arab"), row("⚽ رياضة من العالم", "sports", "world"), row("📰 أخبار عربي", "news", "arab"),
+            row("🕌 قرآن ودين", "religious", "arab"), row("🎬 أفلام", "movies", "world"), row("📺 مسلسلات", "series", "world"),
+            row("🌍 وثائقي", "documentary", "world")]
+    countries = {}
+    for c in items:
+        if c["country"]:
+            countries[c["country"]] = countries.get(c["country"], 0) + 1
+    return {"rows": [r for r in rows if r["items"]], "countries": countries, "all": len(items), "checking": _live["checking"],
+            "youtube": os.path.exists(YTDLP)}
+
+
+def live_logo(u):
+    """A channel logo (or video picture), shrunk once to a tiny WebP and kept."""
+    if not u.startswith("http"):
+        return None
+    os.makedirs(LOGO_DIR, exist_ok=True)
+    path = os.path.join(LOGO_DIR, hashlib.sha1(u.encode()).hexdigest() + ".webp")
+    if not os.path.exists(path):
+        try:
+            subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-user_agent", BROWSER_UA, "-i", u,
+                            "-frames:v", "1", "-vf", "scale=160:-2", "-c:v", "libwebp", "-quality", "55", path],
+                           capture_output=True, timeout=30)
+        except Exception:
+            return None
+    try:
+        with open(path, "rb") as f:
+            return f.read() or None
+    except OSError:
+        return None
 
 
 # ───────────────────────── seek preview: one small picture at a time ─────────────────────────
@@ -741,6 +956,8 @@ def frame_source(q):
     tg = tg_internal(u)
     if tg:
         return tg, ""
+    if u.startswith("yt:"):
+        return (yt_resolve(u) or None), ""
     return (u, web_headers(q)) if public_url(u) else (None, "")
 
 
@@ -851,6 +1068,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, res)
         if u.path.startswith("/tg/"):
             return self.tg_proxy(u)
+        if u.path == "/live/home":
+            if not _live["items"] and not _live["checking"]:
+                threading.Thread(target=live_refresh, daemon=True).start()
+            return self.send_json(200, live_home())
+        if u.path == "/live/vod":
+            return self.send_json(200, {"items": yt_vod(q.get("kind", "sports")) if os.path.exists(YTDLP) else [], "youtube": os.path.exists(YTDLP)})
+        if u.path == "/live/logo":
+            data = live_logo(q.get("u", ""))
+            if not data:
+                return self.send_json(404, {"error": "no logo"})
+            self.send_response(200)
+            self.send_header("Content-Type", "image/webp")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "max-age=604800")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/live/list":
             if not _live["items"] and not _live["checking"]:
                 threading.Thread(target=live_refresh, daemon=True).start()
@@ -887,6 +1121,10 @@ class Handler(BaseHTTPRequestHandler):
             tg = tg_internal(src)
             if tg:
                 src, q["hd"] = tg, ""
+            elif src.startswith("yt:"):
+                src, q["hd"] = yt_resolve(src), ""
+                if not src:
+                    return self.send_json(502, {"error": "youtube said no"})
             elif not public_url(src):
                 return self.send_json(400, {"error": "bad url"})
             if u.path == "/infou":

@@ -217,7 +217,8 @@ fun PlayerScreen(
     /** A web/Telegram video that won't play one way gets one more try the other way (server ⇄ direct). */
     var fellBack by remember { mutableStateOf(false) }
     /** Read at call time (also from long-running loops), never a stale copy. */
-    fun isTx() = shrinkable && profile != "orig" && saverOk
+    // YouTube links only play through the server (the link it gets is tied to the server).
+    fun isTx() = shrinkable && (profile != "orig" || web?.url?.startsWith("yt:") == true) && saverOk
     val tx = isTx()
     var txBase by remember {
         mutableLongStateOf(
@@ -1048,6 +1049,10 @@ private fun VideoOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconPlain(Icons.Rounded.KeyboardArrowDown, "رجوع", onClick = onBack)
+                        if (LiveZap.active) {
+                            IconPlain(Icons.Rounded.SkipPrevious, "القناة اللي قبلها") { LiveZap.zap(-1) }
+                            IconPlain(Icons.Rounded.SkipNext, "القناة اللي بعدها") { LiveZap.zap(1) }
+                        }
                         Text(
                             title, color = Ivory, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(horizontal = 6.dp),

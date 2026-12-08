@@ -476,7 +476,7 @@ fun App(
         val src = p.source
         if (src is PlaySource.Local) { goMain(Tab.Library); return }
         if (src is PlaySource.External) { goMain(); return }
-        if (src is PlaySource.Web && src.live) { resetWindow(); screen = Screen.Live; return }
+        if (src is PlaySource.Web && (src.live || src.url.startsWith("yt:"))) { resetWindow(); screen = Screen.Live; return }
         if (src is PlaySource.Web) { goMain(); return }
         if (src is PlaySource.Server) {
             // Playing a file of a server download from the Downloads tab: just go back there.
@@ -638,9 +638,15 @@ fun App(
             }
             Screen.Live -> {
                 BackHandler { goMain() }
-                LiveScreen(onBack = { goMain() }) { ch ->
+                LiveScreen(onBack = { LiveZap.list = emptyList(); goMain() }) { ch, row ->
                     val dir = java.io.File(context.cacheDir, "web/subs").apply { mkdirs() }
-                    screen = Screen.Playing(PlaySource.Web(ch.url, ch.headers, ch.name, dir, live = true), listOf(Version("الأصلية", Input.Magnet(""), null)), 0)
+                    LiveZap.list = row.filter { it.live == ch.live }
+                    LiveZap.index = LiveZap.list.indexOfFirst { it.id == ch.id && it.urls == ch.urls }.coerceAtLeast(0)
+                    LiveZap.onPlay = { c ->
+                        val u = c.urls.first()
+                        screen = Screen.Playing(PlaySource.Web(u.url, u.headers, c.name, dir, live = c.live), listOf(Version("الأصلية", Input.Magnet(""), null)), 0)
+                    }
+                    LiveZap.onPlay(ch)
                 }
             }
             is Screen.Images -> {
