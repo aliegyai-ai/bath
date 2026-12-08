@@ -375,7 +375,7 @@ object Browser {
      * The torrent just opened has nobody sharing it: remember it as dead and pick the next best
      * version of the same film from the same results. null = nothing else to try.
      */
-    fun deadAndNext(input: Input): ServerApi.SearchHit? {
+    fun deadAndNext(input: Input?): ServerApi.SearchHit? {
         val ctx = app ?: return null
         val (tab, h) = lastHit ?: return null
         val inHash = (input as? Input.Magnet)?.let { btih(it.uri) }
@@ -403,7 +403,11 @@ object Browser {
                     else -> null
                 }
             }
-            if (input == null) message = "الموقع ده مرجّعش رابط — جرّب نتيجة تانية"
+            if (input == null) {
+                val next = if (play) deadAndNext(null) else null
+                if (next != null) { message = "الموقع ده مرجّعش رابط — بجرّب نسخة تانية: ${next.title.take(60)}"; use(next, play = true, auto = true) }
+                else message = "الموقع ده مرجّعش رابط — جرّب نتيجة تانية"
+            }
             else if (play) onPlayInput(input) else onDownloadInput(input)
         }
     }

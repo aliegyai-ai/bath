@@ -150,6 +150,8 @@ def search(queries, dub=False, emit=None):
         if (x.get("protocol") or "torrent") != "torrent":
             return None
         mag = magnet_of(x)
+        if not mag and str(x.get("guid") or "").startswith("magnet:"):
+            mag = x["guid"]
         ident = (x.get("infoHash") or "").lower() or x.get("guid") or x.get("title")
         if ident in seen:
             return None
@@ -165,11 +167,11 @@ def search(queries, dub=False, emit=None):
             "magnet": mag,
             "dub": bool(DUB_RE.search(x.get("title") or "")),
         }
-        if not mag and x.get("downloadUrl"):
+        if not mag and (x.get("downloadUrl") or x.get("infoUrl")):
             gid = base64.urlsafe_b64encode(os.urandom(9)).decode()
             with _grab_lock:
-                _grab[gid] = (x["downloadUrl"], time.time())
-                for k in [k for k, (_, t0) in _grab.items() if time.time() - t0 > 7200]:
+                _grab[gid] = (x.get("downloadUrl") or "", time.time(), x.get("infoUrl") or "")
+                for k in [k for k, v in _grab.items() if time.time() - v[1] > 43200]:
                     _grab.pop(k, None)
             item["grab"] = gid
         return item
@@ -213,31 +215,62 @@ def search(queries, dub=False, emit=None):
         return {"results": res[:300], "errors": len(errors), "error": errors[0][:200] if errors else ""}
 
 
-def grab(gid):
-    """A result without a magnet: ask Prowlarr for it → ("magnet", str) or ("torrent", bytes)."""
-    with _grab_lock:
-        hit = _grab.get(gid)
-    if not hit:
-        return None
+MAGNET_RE = __import__("re").compile(r"magnet:\?xt=urn:btih:[^\"'<>\s]+", __import__("re").I)
+BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+
+
+def fetch_torrent(url, with_key):
+    """Follows redirects by hand (they may end in a magnet: link) → ("magnet", str) / ("torrent", bytes) / None.
+    A web page instead of a file: the first magnet link on it."""
     import urllib.request as ur
+    import urllib.error as ue
 
     class NoRedirect(ur.HTTPRedirectHandler):
         def redirect_request(self, *a, **k):
             return None
     opener = ur.build_opener(NoRedirect)
-    try:
-        r = opener.open(ur.Request(hit[0], headers={"X-Api-Key": prowlarr_key() or ""}), timeout=40)
-        data = r.read()
-        return ("torrent", data) if data[:1] == b"d" else None
-    except __import__("urllib.error").error.HTTPError as e:
-        loc = e.headers.get("Location") or ""
-        if loc.startswith("magnet:"):
-            return ("magnet", loc)
-        if loc.startswith("http"):
-            with ur.urlopen(loc, timeout=40) as r2:
-                data = r2.read()
-                return ("torrent", data) if data[:1] == b"d" else None
+    for _ in range(6):
+        if not url:
+            return None
+        if url.startswith("magnet:"):
+            return ("magnet", url)
+        hdrs = {"User-Agent": BROWSER_UA}
+        if with_key and url.startswith(PROWLARR):
+            hdrs["X-Api-Key"] = prowlarr_key() or ""
+        try:
+            with opener.open(ur.Request(url, headers=hdrs), timeout=40) as r:
+                data = r.read(20 * 1024 * 1024)
+                enc = (r.headers.get("Content-Encoding") or "").lower()
+            if enc == "gzip" or data[:2] == b"\x1f\x8b":
+                import gzip
+                try:
+                    data = gzip.decompress(data)
+                except OSError:
+                    pass
+            if data[:1] == b"d" and b"4:info" in data[:400000]:
+                return ("torrent", data)
+            m = MAGNET_RE.search(data.decode("utf-8", "ignore"))
+            return ("magnet", __import__("html").unescape(m.group(0))) if m else None
+        except ue.HTTPError as e:
+            loc = e.headers.get("Location") or ""
+            if not loc:
+                return None
+            url = urllib.parse.urljoin(url, loc)
+        except Exception:
+            return None
     return None
+
+
+def grab(gid):
+    """A result without a magnet: ask Prowlarr for it (or the site's page) → ("magnet", str) or ("torrent", bytes)."""
+    with _grab_lock:
+        hit = _grab.get(gid)
+    if not hit:
+        return None
+    got = fetch_torrent(hit[0], True)
+    if not got and len(hit) > 2 and hit[2]:
+        got = fetch_torrent(hit[2], False)          # the result's page on the site: look for a magnet there
+    return got
 
 
 # ───────────────────────── Arabic audio check ─────────────────────────
