@@ -1,0 +1,52 @@
+2026/12/08 07:16:02 =========== START ===========
+2026/12/08 07:16:02 TorrServer MatriX.152, go1.27.4, CPU Num: 4
+2026/12/08 07:16:02 Use HTTP Auth file ./accs.db
+2026/12/08 07:16:02 System DNS check passed
+2026/12/08 07:16:02 No migration needed for Settings/BitTorr (already exists or no data)
+2026/12/08 07:16:02 Viewed migration result: 0 migrated, 0 skipped
+2026/12/08 07:16:02 XPathDBRouter: Registered new DB "JsonDB", total 1 DBs registered
+2026/12/08 07:16:02 XPathDBRouter: Registered new route "default" for DB "JsonDB", total 1 routes
+2026/12/08 07:16:02 XPathDBRouter: Registered new route "settings" for DB "JsonDB", total 2 routes
+2026/12/08 07:16:02 XPathDBRouter: Registered new DB "TDB", total 2 DBs registered
+2026/12/08 07:16:02 XPathDBRouter: Registered new route "viewed" for DB "TDB", total 3 routes
+2026/12/08 07:16:02 XPathDBRouter: Registered new route "torrents" for DB "TDB", total 4 routes
+2026/12/08 07:16:02 Storage: Settings->JSON, Viewed->BBolt, Torrents->BBolt
+2026/12/08 07:16:02 Check web port 8090 on []
+2026/12/08 07:16:02 Start TorrServer MatriX.152 torrent v1.2.34
+2026/12/08 07:16:02 Local IPs: [10.1.0.206 172.17.0.1]
+2026/12/08 07:16:02 Set listen port to random autoselect (0)
+2026/12/08 07:16:02 Client config: {"CacheSize":67108864,"ReaderReadAHead":95,"PreloadCache":50,"UseDisk":false,"TorrentsSavePath":"","RemoveCacheOnDrop":false,"ForceEncrypt":false,"RetrackersMode":1,"TrackersListURL":"","DefaultTrackers":"http://retracker.local/announce\nhttp://bt4.t-ru.org/ann?magnet\nhttp://retracker.mgts.by:80/announce\nhttp://tracker.city9x.com:2710/announce\nhttp://tracker.electro-torrent.pl:80/announce\nhttp://tracker.internetwarriors.net:1337/announce\nhttp://tracker2.itzmx.com:6961/announce\nudp://opentor.org:2710\nudp://public.popcorn-tracker.org:6969/announce\nudp://tracker.opentrackr.org:1337/announce\nhttp://bt.svao-ix.ru/announce\nudp://explodie.org:6969/announce\nwss://tracker.btorrent.xyz\nwss://tracker.openwebtorrent.com","TorrentDisconnectTimeout":30,"EnableDebug":false,"EnableDLNA":false,"EnableBonjour":true,"FriendlyName":"","EnableRutorSearch":false,"EnableTorznabSearch":false,"TorznabUrls":null,"TMDBSettings":{"APIKey":"","APIURL":"https://api.themoviedb.org","ImageURL":"https://image.tmdb.org","ImageURLRu":"https://imagetmdb.com"},"EnableIPv6":false,"DisableTCP":false,"DisableUTP":false,"DisableUPNP":false,"DisableDHT":false,"DisablePEX":false,"DisableUpload":false,"DownloadRateLimit":0,"UploadRateLimit":0,"ConnectionsLimit":25,"PeersListenPort":0,"EnableLPD":true,"LPDIPv6":false,"SslPort":0,"SslCert":"","SslKey":"","ResponsiveMode":true,"ShowFSActiveTorr":true,"StoreSettingsInJson":true,"StoreViewedInJson":false,"TrackTimecode":false,"MergeAllM3U":false}
+2026/12/08 07:16:02 PublicIp4: 64.236.133.229
+[2026-12-08 07:16:02 +0000 NIL github.com/anacrolix/torrent bep14.go:197]
+  msg="Multicasting on 10.1.0.206:37379\n"
+2026/12/08 07:16:02 MCP Streamable HTTP endpoint /mcp
+2026/12/08 07:16:02 Bonjour: advertising TorrServer as _torrserver._tcp on runnervm5g69j:8090 (10.1.0.206)
+2026/12/08 07:16:02 Bonjour: advertising TorrServer as _http._tcp on runnervm5g69j:8090 (10.1.0.206)
+2026/12/08 07:16:02 Internal loopback listener at 127.0.0.1:46295 (TorrServer's own requests only)
+2026/12/08 07:16:02 Start http server at :8090
+2026/12/08 07:16:02 trackerslist loaded from https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best_ip.txt: 20 remote + 14 local
+[2026-12-08 07:16:20 +0000 NIL github.com/anacrolix/torrent client.go:377]
+  msg="dht server on 0.0.0.0:46821 (node id cea7c96906ba16f3703f1acf3258e50d79bdefda) completed bootstrap ({45 22})"
+2026/12/08 07:20:37 add torrent magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&dn=Sintel%20%D9%85%D8%AF%D8%A8%D9%84%D8%AC%20%D8%B9%D8%B1%D8%A8%D9%8A%20720p%20%28sintel%29
+2026/12/08 07:20:37 add torrent magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Sintel%202010%201080p%20HEVC%20x265
+2026/12/08 07:20:37 add torrent magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel%202010%20720p%20x264%20BluRay
+2026/12/08 07:20:39 Create cache for: Sintel 08ada5a7a6183aae1e09d831df6748d566095a10
+[2026-12-08 07:20:39 +0000 NIL github.com/anacrolix/torrent bep14.go:478]
+  msg="lpdPeer Adding peer 10.1.0.206:6881"
+2026/12/08 07:20:40 Close cache for: Sintel 08ada5a7a6183aae1e09d831df6748d566095a10
+2026/12/08 07:20:40 Torrent closed by library: 08ada5a7a6183aae1e09d831df6748d566095a10
+2026/12/08 07:21:03 Torrent closed by library: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+2026/12/08 07:21:03 error add torrent: timeout connection get torrent info
+2026/12/08 07:21:03 Torrent closed by library: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+2026/12/08 07:21:03 error add torrent: timeout connection get torrent info
+2026/12/08 07:21:24 add torrent magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&dn=Sintel%20%D9%85%D8%AF%D8%A8%D9%84%D8%AC%20%D8%B9%D8%B1%D8%A8%D9%8A%20720p%20%28sintel%29
+2026/12/08 07:21:24 add torrent magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Sintel%202010%201080p%20HEVC%20x265
+2026/12/08 07:21:40 add torrent magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337
+2026/12/08 07:21:41 Create cache for: Sintel 08ada5a7a6183aae1e09d831df6748d566095a10
+[2026-12-08 07:21:41 +0000 NIL github.com/anacrolix/torrent bep14.go:478]
+  msg="lpdPeer Adding peer 10.1.0.206:6881"
+2026/12/08 07:21:49 Torrent closed by library: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+2026/12/08 07:21:49 error add torrent: timeout connection get torrent info
+2026/12/08 07:21:49 Torrent closed by library: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+2026/12/08 07:21:49 error add torrent: timeout connection get torrent info
+2026/12/08 07:22:48 add torrent magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10

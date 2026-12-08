@@ -1,0 +1,14 @@
+      11    4096       0       0   Track ID: 55
+       8  135168       0       0   Track ID: 57
+  Fast track availMask=0xfe
+  AudioMixer tracks: 55 57 
+  2 Tracks of which 1 are active
+    Type     Id Active Client Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB  R dB  VS dB   Server FrmCnt  FrmRdy F Underruns  Flushed BitPerfect   Latency
+   12-08 07:19:34.626 removeTrack_l (0x736e1b6136b0)          56     no   2937     129      16 T  0x600 00000001 0000003F  48000  3   1  0  -inf     0     0     0  000D4C40  24000       0 f         0    21824      false   77.10 k
+  Fast track availMask=0xfe
+  AudioMixer tracks: 
+  0 Tracks
+-   No active record clients
+-   Fast track available: no
+-   0 Tracks
+1 createTrack n=3 ave=18.4391 std=20.8953 min=5.20377 max=42.5277

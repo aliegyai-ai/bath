@@ -1,0 +1,30 @@
+12-08 07:20:43.292  6716  6821 E cr_VideoCapture: 	at android.hardware.ICameraService$Stub$Proxy.getCameraCharacteristics(ICameraService.java:805)
+12-08 07:20:43.295  6716  6821 E cr_VideoCapture: 	at android.hardware.ICameraService$Stub$Proxy.getCameraCharacteristics(ICameraService.java:805)
+12-08 07:20:43.303  6716  6821 E cr_VideoCapture: 	at android.hardware.ICameraService$Stub$Proxy.getCameraCharacteristics(ICameraService.java:805)
+12-08 07:20:43.307  6716  6821 E cr_VideoCapture: 	at android.hardware.ICameraService$Stub$Proxy.getCameraCharacteristics(ICameraService.java:805)
+12-08 07:20:43.623  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:43.697  6716  6781 I cr_X509Util: Failed to validate the certificate chain, error: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.
+12-08 07:20:43.697  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:43.895  6716  6821 E cr_VideoCapture: 	at android.hardware.ICameraService$Stub$Proxy.getCameraCharacteristics(ICameraService.java:805)
+12-08 07:20:43.897  6716  6821 E cr_VideoCapture: 	at android.hardware.ICameraService$Stub$Proxy.getCameraCharacteristics(ICameraService.java:805)
+12-08 07:20:43.898  6716  6821 E cr_VideoCapture: 	at android.hardware.ICameraService$Stub$Proxy.getCameraCharacteristics(ICameraService.java:805)
+12-08 07:20:43.898  6716  6821 E cr_VideoCapture: 	at android.hardware.ICameraService$Stub$Proxy.getCameraCharacteristics(ICameraService.java:805)
+12-08 07:20:45.079  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:50.935  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:52.273  6716  6781 I cr_X509Util: Failed to validate the certificate chain, error: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.
+12-08 07:20:52.273  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:53.041  6716  6781 I cr_X509Util: Failed to validate the certificate chain, error: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.
+12-08 07:20:53.041  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:53.062  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:53.067  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:53.075  6716  6781 I cr_X509Util: Failed to validate the certificate chain, error: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.
+12-08 07:20:53.075  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:53.079  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:53.084  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:53.091  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:53.097  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:53.108  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:20:54.523  6716  6792 E chromium: [ERROR:ssl_client_socket_impl.cc(992)] handshake failed; returned -1, SSL error code 1, net_error -202
+12-08 07:21:02.810   520   520 I RegistrationProxy: onServiceConnected: com.android.rkpdapp.service.RemoteProvisioningService
+12-08 07:21:02.814   520  2288 I RegistrationProxy: IGetRegistrationCallback.onSuccess
+12-08 07:21:02.816   520   533 I RegistrationProxy: getKeyAsync operation started with callback 12500222

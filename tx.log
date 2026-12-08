@@ -1,0 +1,17 @@
+bath-tx on :8091 (ffmpeg /usr/bin/ffmpeg, cores 4)
+07:16:24 "GET /echo HTTP/1.1" 200 -
+07:20:37 "GET /ca HTTP/1.1" 200 -
+07:20:37 "GET /tg/search?q=sintel&dub=0 HTTP/1.1" 503 -
+07:20:37 "GET /search?q=sintel&dub=0&stream=1 HTTP/1.1" 200 -
+07:20:40 "GET /probe?magnet=magnet%3A%3Fxt%3Durn%3Abtih%3A08ada5a7a6183aae1e09d831df6748d566095a10%26dn%3DSintel%25202010%2520720p%2520x264%2520BluRay HTTP/1.1" 200 -
+07:21:03 "GET /probe?magnet=magnet%3A%3Fxt%3Durn%3Abtih%3Abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb%26dn%3DSintel%2520%25D9%2585%25D8%25AF%25D8%25A8%25D9%2584%25D8%25AC%2520%25D8%25B9%25D8%25B1%25D8%25A8%25D9%258A%2520720p%2520%2528sintel%2529 HTTP/1.1" 200 -
+07:21:03 "GET /probe?magnet=magnet%3A%3Fxt%3Durn%3Abtih%3Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%26dn%3DSintel%25202010%25201080p%2520HEVC%2520x265 HTTP/1.1" 200 -
+07:21:24 "GET /tg/search?q=sintel&dub=0 HTTP/1.1" 503 -
+07:21:24 "GET /search?q=sintel&dub=0&stream=1 HTTP/1.1" 200 -
+07:21:24 "GET /probe?magnet=magnet%3A%3Fxt%3Durn%3Abtih%3A08ada5a7a6183aae1e09d831df6748d566095a10%26dn%3DSintel%25202010%2520720p%2520x264%2520BluRay HTTP/1.1" 200 -
+07:21:41 "GET /echo HTTP/1.1" 200 -
+07:21:41 "GET /tx?hash=08ada5a7a6183aae1e09d831df6748d566095a10&index=6&p=360&ss=18.02&a=0 HTTP/1.1" 200 -
+07:21:45 "GET /info?hash=08ada5a7a6183aae1e09d831df6748d566095a10&index=6 HTTP/1.1" 200 -
+07:21:45 "GET /tx?hash=08ada5a7a6183aae1e09d831df6748d566095a10&index=6&p=360&ss=18.02&a=0 HTTP/1.1" 200 -
+07:21:49 "GET /probe?magnet=magnet%3A%3Fxt%3Durn%3Abtih%3Abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb%26dn%3DSintel%2520%25D9%2585%25D8%25AF%25D8%25A8%25D9%2584%25D8%25AC%2520%25D8%25B9%25D8%25B1%25D8%25A8%25D9%258A%2520720p%2520%2528sintel%2529 HTTP/1.1" 200 -
+07:21:49 "GET /probe?magnet=magnet%3A%3Fxt%3Durn%3Abtih%3Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%26dn%3DSintel%25202010%25201080p%2520HEVC%2520x265 HTTP/1.1" 200 -
