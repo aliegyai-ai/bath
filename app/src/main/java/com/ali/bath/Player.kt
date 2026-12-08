@@ -192,6 +192,17 @@ fun PlayerScreen(
     val stream = (source as? PlaySource.Torrent)?.stream
     val server = source as? PlaySource.Server
     val web = source as? PlaySource.Web
+    // Seek preview: the server cuts one small picture (~6 KB) at the spot you're dragging to.
+    DisposableEffect(source) {
+        val base = ServerApi.txBase
+        SeekPreview.url = when {
+            !Settings.serverOn(context) -> null
+            server != null -> { ms -> "$base/frame?hash=${server.hash}&index=${server.file.id}&t=${ms / 1000}" }
+            web != null -> { ms -> "$base/frame?u=${java.net.URLEncoder.encode(web.url, "UTF-8")}&hd=${ServerApi.headersParam(web.headers)}&t=${ms / 1000}" }
+            else -> null
+        }
+        onDispose { SeekPreview.url = null; SeekPreview.cache.clear() }
+    }
     // Videos from sites: the site's headers for direct playing (never the server's login).
     DisposableEffect(web) { PlayerHeaders.current = web?.headers ?: emptyMap(); onDispose { PlayerHeaders.current = emptyMap() } }
     /** Can the server shrink this one? (a TorrServer file, or a web video while the server is on) */
@@ -1087,10 +1098,63 @@ private fun VideoOverlay(
     }
 }
 
+/** Where the seek preview pictures come from (set by the player for server-played videos). */
+object SeekPreview {
+    var url: ((Long) -> String)? = null
+    /** 5-second bucket → picture, for this video. */
+    val cache = java.util.concurrent.ConcurrentHashMap<Long, androidx.compose.ui.graphics.ImageBitmap>()
+
+    suspend fun frame(ms: Long): androidx.compose.ui.graphics.ImageBitmap? {
+        val make = url ?: return null
+        val bucket = ms / 5000
+        cache[bucket]?.let { return it }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val c = java.net.URL(make(bucket * 5000 + 2500)).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 5_000; c.readTimeout = 20_000
+                c.setRequestProperty("Authorization", ServerApi.authHeader)
+                try {
+                    if (c.responseCode != 200) null
+                    else c.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }?.let {
+                        DataMeter.add(c.contentLengthLong.coerceAtLeast(0))
+                        val b = androidx.compose.ui.graphics.asImageBitmap(it); cache[bucket] = b; b
+                    }
+                } finally { c.disconnect() }
+            }.getOrNull()
+        }
+    }
+}
+
 @Composable
 private fun SeekBar(position: Long, duration: Long, availability: BooleanArray, onSeekTo: (Long) -> Unit, onTouch: () -> Unit) {
     var dragFrac by remember { mutableStateOf<Float?>(null) }
     val frac = dragFrac ?: if (duration > 0) position.toFloat() / duration else 0f
+    // The picture for where the finger is (asked for once the finger rests a moment).
+    var preview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val dragMs = dragFrac?.let { (it * duration).toLong() }
+    val bucket = dragMs?.div(5000)
+    LaunchedEffect(bucket) {
+        if (dragMs == null || SeekPreview.url == null) { preview = null; return@LaunchedEffect }
+        SeekPreview.cache[bucket]?.let { preview = it; return@LaunchedEffect }
+        kotlinx.coroutines.delay(350)
+        SeekPreview.frame(dragMs)?.let { preview = it }
+    }
+    if (dragFrac != null) BoxWithConstraints(Modifier.fillMaxWidth().height(0.dp)) {
+        val w = 150.dp
+        val x = (maxWidth * frac - w / 2).coerceIn(0.dp, (maxWidth - w).coerceAtLeast(0.dp))
+        Column(
+            Modifier.offset(x = x, y = (-112).dp).width(w).clip(RoundedCornerShape(10.dp)).background(Color(0xCC000000))
+                .border(1.dp, Accent, RoundedCornerShape(10.dp)),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(Modifier.fillMaxWidth().height(84.dp), contentAlignment = Alignment.Center) {
+                val pic = preview
+                if (pic != null) androidx.compose.foundation.Image(pic, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                else if (SeekPreview.url != null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Accent)
+            }
+            Text(fmtTime(dragMs ?: 0), color = Ivory, fontSize = 13.sp, modifier = Modifier.padding(vertical = 3.dp))
+        }
+    }
     Box(
         Modifier.fillMaxWidth().height(28.dp)
             .pointerInput(duration) {

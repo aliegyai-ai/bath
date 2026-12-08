@@ -600,6 +600,54 @@ def prep_delete(jid):
             pass
 
 
+# ───────────────────────── seek preview: one small picture at a time ─────────────────────────
+_frames = {}          # (source, 5-second bucket) -> jpeg bytes
+_frames_lock = threading.Lock()
+
+
+def frame_source(q):
+    """(input, headers) for /frame: a torrent file, a prepared film, Telegram, or a web video."""
+    if q.get("hash"):
+        auth = ts_auth_header()
+        return stream_url(q["hash"], q.get("index", "0")), (f"Authorization: {auth}\r\n" if auth else "")
+    u = q.get("u", "")
+    pu = urllib.parse.urlparse(u)
+    if pu.port == PORT and pu.path.startswith("/prep/file/"):
+        jid = pu.path.rsplit("/", 1)[-1]
+        return (prep_file(jid), "") if jid.isalnum() else (None, "")
+    tg = tg_internal(u)
+    if tg:
+        return tg, ""
+    return (u, web_headers(q)) if public_url(u) else (None, "")
+
+
+def frame_at(q):
+    src, headers = frame_source(q)
+    if not src:
+        return None
+    t = max(0.0, float(q.get("t", "0") or 0))
+    key = (src, int(t // 5))
+    with _frames_lock:
+        if key in _frames:
+            return _frames[key]
+    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", f"{t:.2f}"]
+    if headers:
+        cmd += ["-headers", headers]
+    cmd += ["-i", src, "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "9",
+            "-f", "image2", "-c:v", "mjpeg", "pipe:1"]
+    try:
+        data = subprocess.run(cmd, capture_output=True, timeout=20).stdout
+    except subprocess.TimeoutExpired:
+        return None
+    if not data:
+        return None
+    with _frames_lock:
+        _frames[key] = data
+        while len(_frames) > 600:
+            _frames.pop(next(iter(_frames)))
+    return data
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "bath-tx/1"
@@ -680,6 +728,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, res)
         if u.path.startswith("/tg/"):
             return self.tg_proxy(u)
+        if u.path == "/frame":
+            data = frame_at(q)
+            if not data:
+                return self.send_json(404, {"error": "no frame"})
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "max-age=86400")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/prep/add":
             try:
                 return self.send_json(200, prep_add(q))
