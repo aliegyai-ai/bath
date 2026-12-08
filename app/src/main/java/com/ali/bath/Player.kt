@@ -40,6 +40,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -1117,7 +1118,7 @@ object SeekPreview {
                     if (c.responseCode != 200) null
                     else c.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }?.let {
                         DataMeter.add(c.contentLengthLong.coerceAtLeast(0))
-                        val b = androidx.compose.ui.graphics.asImageBitmap(it); cache[bucket] = b; b
+                        val b = it.asImageBitmap(); cache[bucket] = b; b
                     }
                 } finally { c.disconnect() }
             }.getOrNull()
