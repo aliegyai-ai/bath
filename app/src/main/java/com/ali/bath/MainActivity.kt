@@ -86,6 +86,7 @@ sealed interface Screen {
     class ServerPick(val hash: String, val files: List<ServerFile>) : Screen
     class DlPickServer(val hash: String, val name: String, val files: List<ServerFile>) : Screen
     data class Images(val uris: List<Uri>, val start: Int) : Screen
+    data object Live : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -475,6 +476,7 @@ fun App(
         val src = p.source
         if (src is PlaySource.Local) { goMain(Tab.Library); return }
         if (src is PlaySource.External) { goMain(); return }
+        if (src is PlaySource.Web && src.live) { resetWindow(); screen = Screen.Live; return }
         if (src is PlaySource.Web) { goMain(); return }
         if (src is PlaySource.Server) {
             // Playing a file of a server download from the Downloads tab: just go back there.
@@ -531,6 +533,7 @@ fun App(
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
                             onDubPreset = { label, qs -> Browser.searchPreset(label, qs); showBrowser() },
                             onTelegram = { Browser.tgOpen = true; showBrowser() },
+                            onLive = { screen = Screen.Live },
                         )
                         Tab.Library -> LibraryScreen(
                             onPlay = { item -> screen = Screen.Playing(PlaySource.Local(item), listOf(Version("الأصلية", Input.Magnet(""), null)), 0) },
@@ -631,6 +634,13 @@ fun App(
                         }
                         .onFailure { toast("معرفتش أبدأ التحميل: ${it.message}") }
                     screen = Screen.Main(Tab.Downloads)
+                }
+            }
+            Screen.Live -> {
+                BackHandler { goMain() }
+                LiveScreen(onBack = { goMain() }) { ch ->
+                    val dir = java.io.File(context.cacheDir, "web/subs").apply { mkdirs() }
+                    screen = Screen.Playing(PlaySource.Web(ch.url, ch.headers, ch.name, dir, live = true), listOf(Version("الأصلية", Input.Magnet(""), null)), 0)
                 }
             }
             is Screen.Images -> {
@@ -808,6 +818,7 @@ fun HomeScreen(
     onPlay: (LibraryItem) -> Unit,
     onDubPreset: (String, List<String>) -> Unit = { _, _ -> },
     onTelegram: () -> Unit = {},
+    onLive: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var text by rememberSaveable { mutableStateOf("") }
@@ -882,6 +893,17 @@ fun HomeScreen(
             SitesRow(onOpen = onOpenSite, onAdd = onAddSite)
 
             if (Settings.serverOn(context)) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).border(1.dp, Accent, RoundedCornerShape(16.dp))
+                        .clickable(onClick = onLive).padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("📺", fontSize = 28.sp)
+                    Column(Modifier.weight(1f)) {
+                        Text("بث مباشر", color = Ivory, fontSize = 17.sp)
+                        Text("قنوات مجانية من كل العالم — عربي، أطفال، أخبار، دين… بالتوفير", color = Muted, fontSize = 12.sp)
+                    }
+                }
                 SectionTitle("🎙️ مدبلج عربي")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DUB_PRESETS.forEach { (label, qs) ->

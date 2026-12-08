@@ -124,6 +124,8 @@ sealed interface PlaySource {
         val headers: Map<String, String>,
         override val title: String,
         override val subsDir: File,
+        /** A live channel: no resume, no seeking back to a saved spot. */
+        val live: Boolean = false,
     ) : PlaySource {
         override val uri: Uri get() = Uri.parse(url)
         override val fileName get() = title.ifBlank { Uri.parse(url).lastPathSegment ?: "video" }
@@ -197,7 +199,7 @@ fun PlayerScreen(
     DisposableEffect(source) {
         val base = ServerApi.txBase
         SeekPreview.url = when {
-            !Settings.serverOn(context) -> null
+            !Settings.serverOn(context) || web?.live == true -> null
             server != null -> { ms -> "$base/frame?hash=${server.hash}&index=${server.file.id}&t=${ms / 1000}" }
             web != null -> { ms -> "$base/frame?u=${java.net.URLEncoder.encode(web.url, "UTF-8")}&hd=${ServerApi.headersParam(web.headers)}&t=${ms / 1000}" }
             else -> null
@@ -220,7 +222,7 @@ fun PlayerScreen(
     var txBase by remember {
         mutableLongStateOf(
             if (startPositionMs > 0) startPositionMs
-            else if (Settings.resume(context)) Settings.position(context, videoKey(source.fileName, source.sizeBytes)) else 0L
+            else if (Settings.resume(context) && (source as? PlaySource.Web)?.live != true) Settings.position(context, videoKey(source.fileName, source.sizeBytes)) else 0L
         )
     }
     var txDuration by remember { mutableLongStateOf(0L) }
@@ -249,7 +251,7 @@ fun PlayerScreen(
 
     var smooth by remember { mutableStateOf(Settings.smoothDefault(context)) }
     var lastPos by remember {
-        mutableLongStateOf(if (startPositionMs > 0) startPositionMs else if (Settings.resume(context)) Settings.position(context, key) else 0L)
+        mutableLongStateOf(if (startPositionMs > 0) startPositionMs else if (Settings.resume(context) && (source as? PlaySource.Web)?.live != true) Settings.position(context, key) else 0L)
     }
     var textScale by remember { mutableFloatStateOf(Settings.subScale(context)) }
     var subOffset by remember { mutableLongStateOf(0L) }

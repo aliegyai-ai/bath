@@ -600,6 +600,129 @@ def prep_delete(jid):
             pass
 
 
+# ───────────────────────── 📺 live TV (iptv-org: free, public streams) ─────────────────────────
+LIVE_FILE = os.environ.get("BATH_LIVE_FILE", "/opt/bath-tx/live.json")
+LIVE_API = "https://iptv-org.github.io/api"
+ARAB = {"EG", "SA", "AE", "KW", "QA", "BH", "OM", "JO", "LB", "SY", "IQ", "PS", "MA", "DZ", "TN", "LY", "SD", "YE", "MR", "SO", "DJ", "KM"}
+_live = {"items": [], "t": 0, "checking": False}
+
+
+def live_get(name):
+    import urllib.request as ur
+    with ur.urlopen(ur.Request(f"{LIVE_API}/{name}.json", headers={"User-Agent": BROWSER_UA}), timeout=120) as r:
+        return json.loads(r.read())
+
+
+def live_alive(st):
+    """Does the stream answer with a playlist / video right now?"""
+    import urllib.request as ur
+    hdrs = {"User-Agent": st.get("ua") or BROWSER_UA}
+    if st.get("ref"):
+        hdrs["Referer"] = st["ref"]
+    try:
+        with ur.urlopen(ur.Request(st["url"], headers=hdrs), timeout=10) as r:
+            head = r.read(2048)
+            ctype = (r.headers.get("Content-Type") or "").lower()
+        return b"#EXTM3U" in head or "video" in ctype or "mpegurl" in ctype or head[:1] == b"\x47"
+    except Exception:
+        return False
+
+
+def live_refresh():
+    """Downloads the channel list, joins it with its streams, then tries every stream (daily)."""
+    if _live["checking"]:
+        return
+    _live["checking"] = True
+    try:
+        chans = {c["id"]: c for c in live_get("channels")}
+        logos = {}
+        try:
+            for lg in live_get("logos"):
+                logos.setdefault(lg.get("channel"), lg.get("url"))
+        except Exception:
+            pass
+        langs = {}
+        try:
+            for f in live_get("feeds"):
+                langs.setdefault(f.get("channel"), set()).update(f.get("languages") or [])
+        except Exception:
+            pass
+        items, seen = [], set()
+        for st in live_get("streams"):
+            url = st.get("url") or ""
+            if not url.startswith("http") or url in seen:
+                continue
+            c = chans.get(st.get("channel")) or {}
+            if c.get("is_nsfw") or c.get("closed"):
+                continue
+            seen.add(url)
+            name = c.get("name") or st.get("title") or "قناة"
+            items.append({
+                "id": hashlib.sha1(url.encode()).hexdigest()[:10],
+                "name": name,
+                "country": c.get("country") or "",
+                "cats": c.get("categories") or [],
+                "langs": sorted(langs.get(c.get("id"), set())),
+                "logo": logos.get(c.get("id")) or c.get("logo") or "",
+                "url": url, "ref": st.get("referrer") or "", "ua": st.get("user_agent") or "",
+                "q": st.get("quality") or "",
+            })
+        if not _live["items"]:
+            _live.update(items=items)      # first time: show them while they're being tried
+        # try them all, 48 at a time
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(48) as pool:
+            for it, ok in zip(items, pool.map(live_alive, items)):
+                it["ok"] = ok
+        alive = [i for i in items if i["ok"]]
+        tmp = LIVE_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"t": int(time.time()), "items": alive}, f, ensure_ascii=False)
+        os.replace(tmp, LIVE_FILE)
+        _live.update(items=alive, t=time.time())
+        print(f"live: {len(alive)} of {len(items)} streams work", flush=True)
+    except Exception as e:
+        print("live refresh:", e, file=sys.stderr, flush=True)
+    finally:
+        _live["checking"] = False
+
+
+def live_worker():
+    try:
+        with open(LIVE_FILE) as f:
+            d = json.load(f)
+        _live.update(items=d["items"], t=d["t"])
+    except Exception:
+        pass
+    while True:
+        if time.time() - _live["t"] > 20 * 3600:
+            live_refresh()
+        time.sleep(1800)
+
+
+def live_list(q):
+    items = _live["items"]
+    country, cat, text = q.get("country", ""), q.get("cat", ""), q.get("q", "").strip().lower()
+    out = []
+    for it in items:
+        if country == "arab":
+            if it["country"] not in ARAB and "ara" not in it["langs"]:
+                continue
+        elif country and it["country"] != country:
+            continue
+        if cat and cat not in it["cats"]:
+            continue
+        if text and text not in it["name"].lower():
+            continue
+        out.append({k: it[k] for k in ("id", "name", "country", "cats", "logo", "url", "ref", "ua", "q")})
+    out.sort(key=lambda x: (x["country"] not in ARAB, x["name"].lower()))
+    countries = {}
+    for it in items:
+        countries[it["country"]] = countries.get(it["country"], 0) + 1
+    return {"items": out[:int(q.get("limit", "400"))], "total": len(out), "all": len(items),
+            "updated": int(_live["t"]), "checking": _live["checking"], "countries": countries}
+
+
 # ───────────────────────── seek preview: one small picture at a time ─────────────────────────
 _frames = {}          # (source, 5-second bucket) -> jpeg bytes
 _frames_lock = threading.Lock()
@@ -728,6 +851,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, res)
         if u.path.startswith("/tg/"):
             return self.tg_proxy(u)
+        if u.path == "/live/list":
+            if not _live["items"] and not _live["checking"]:
+                threading.Thread(target=live_refresh, daemon=True).start()
+            return self.send_json(200, live_list(q))
         if u.path == "/frame":
             data = frame_at(q)
             if not data:
@@ -946,6 +1073,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     threading.Thread(target=prep_worker, daemon=True).start()
+    threading.Thread(target=live_worker, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))   # shutdown() from the serving thread would deadlock
